@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   apiConfig,
@@ -13,6 +13,7 @@ import {
   type BandwidthInfo,
 } from "./index";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "./_components/design";
+import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
 type StatusData = {
@@ -31,6 +32,17 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
     bandwidth: null,
     fetchSucceeded: false,
   });
+  const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void readDeviceNames().then((names) => {
+      if (active) setDeviceNames(names);
+    }).catch((caught: unknown) => {
+      console.error("Unable to load saved device names", caught);
+    });
+    return () => { active = false; };
+  }, []));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -127,7 +139,14 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
         </View>
         <View style={styles.deviceList}>
           {state.loading && state.devices.length === 0 ? <LoadingSkeleton lines={3} /> : state.devices.length > 0
-            ? state.devices.map((device, index) => <DeviceRow key={device.id} device={device} divider={index > 0} />)
+            ? state.devices.map((device, index) => (
+              <DeviceRow
+                key={device.id}
+                device={device}
+                divider={index > 0}
+                name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]}
+              />
+            ))
             : <Text style={styles.noDevices}>{state.loading ? "Loading live device list…" : state.error ? "Device discovery unavailable." : "No real devices reported."}</Text>}
         </View>
 

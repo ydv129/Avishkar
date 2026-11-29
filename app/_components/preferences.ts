@@ -12,6 +12,8 @@ export const readRefreshInterval = async (): Promise<RefreshInterval> => {
   return REFRESH_INTERVALS.find((option) => option === seconds) ?? 30;
 };
 
+export const normalizeDeviceNameKey = (macAddress: string): string => macAddress.trim().toLowerCase();
+
 export const saveRefreshInterval = async (seconds: RefreshInterval): Promise<void> => {
   await AsyncStorage.setItem(REFRESH_INTERVAL_KEY, String(seconds));
 };
@@ -26,14 +28,21 @@ export const readDeviceNames = async (): Promise<DeviceNameOverrides> => {
   return Object.fromEntries(
     Object.entries(parsed).filter((entry): entry is [string, string] =>
       typeof entry[0] === "string" && typeof entry[1] === "string"
-    ),
+    ).map(([key, name]) => [normalizeDeviceNameKey(key), name]),
   );
 };
 
-export const saveDeviceName = async (ipAddress: string, name: string | null): Promise<DeviceNameOverrides> => {
+export const saveDeviceName = async (
+  macAddress: string,
+  name: string | null,
+  legacyIpAddress?: string,
+): Promise<DeviceNameOverrides> => {
+  const key = normalizeDeviceNameKey(macAddress);
+  if (!key) throw new Error("Cannot save a device name without a MAC address");
   const names = await readDeviceNames();
-  if (name?.trim()) names[ipAddress] = name.trim();
-  else delete names[ipAddress];
+  if (name?.trim()) names[key] = name.trim();
+  else delete names[key];
+  if (legacyIpAddress) delete names[legacyIpAddress];
   await AsyncStorage.setItem(DEVICE_NAMES_KEY, JSON.stringify(names));
   return names;
 };

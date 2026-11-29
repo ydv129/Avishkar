@@ -5,7 +5,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { permissionService } from "../src/mobile/services/permissionService";
 import { AppHeader, AppIcon, COLORS, ErrorCard } from "./_components/design";
 import { parseDevices, fetchJson, type DeviceInfo } from "./index";
-import { readDeviceNames, saveDeviceName, REFRESH_INTERVALS } from "./_components/preferences";
+import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName, REFRESH_INTERVALS } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
 type SettingsData = {
@@ -104,8 +104,13 @@ function SettingsView({
 
   const persistDeviceName = async (device: DeviceInfo, reset = false): Promise<void> => {
     setPreferenceError(null);
+    const key = normalizeDeviceNameKey(device.macAddress);
     try {
-      const updated = await saveDeviceName(device.ipAddress, reset ? null : nameDrafts[device.ipAddress] ?? "");
+      const updated = await saveDeviceName(
+        device.macAddress,
+        reset ? null : nameDrafts[key] ?? deviceNames[key] ?? deviceNames[device.ipAddress] ?? "",
+        device.ipAddress,
+      );
       setDeviceNames(updated);
       setNameDrafts(updated);
     } catch (caught) {
@@ -186,11 +191,13 @@ function SettingsView({
           {devices.length > 0 ? devices.map((device, index) => (
             <View key={device.id} style={[styles.nameRow, index > 0 && styles.separator]}>
               <View style={styles.nameInputCopy}>
-                <Text style={styles.gatewayTitle}>{deviceNames[device.ipAddress] || device.identity.name}</Text>
+                <Text style={styles.gatewayTitle}>
+                  {deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress] || device.identity.name}
+                </Text>
                 <Text style={styles.gatewayCaption}>{device.ipAddress}</Text>
                 <TextInput
-                  value={nameDrafts[device.ipAddress] ?? deviceNames[device.ipAddress] ?? ""}
-                  onChangeText={(value) => setNameDrafts((current) => ({ ...current, [device.ipAddress]: value }))}
+                  value={nameDrafts[normalizeDeviceNameKey(device.macAddress)] ?? deviceNames[normalizeDeviceNameKey(device.macAddress)] ?? deviceNames[device.ipAddress] ?? ""}
+                  onChangeText={(value) => setNameDrafts((current) => ({ ...current, [normalizeDeviceNameKey(device.macAddress)]: value }))}
                   placeholder={device.identity.name}
                   placeholderTextColor={COLORS.secondary}
                   style={styles.nameInput}

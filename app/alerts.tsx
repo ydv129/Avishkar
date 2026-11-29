@@ -139,12 +139,6 @@ function UsageAlertsView() {
     }
   };
 
-  const retryMonitor = (): void => {
-    void refreshMonitor().catch((caught: unknown) => {
-      setError(caught instanceof Error ? caught.message : "Unable to refresh usage data");
-    });
-  };
-
   const totalsReady = (monitor?.sampleCount ?? 0) >= 2;
   const lastSample = monitor?.lastSampleAt
     ? new Date(monitor.lastSampleAt).toLocaleString()
@@ -206,7 +200,7 @@ function UsageAlertsView() {
           />
         </View>
 
-        {error ? <ErrorCard title="Action required" message={error} onRetry={retryMonitor} /> : null}
+        {error ? <ErrorCard title="Action required" message={error} /> : null}
         {savedMessage ? <Text style={styles.savedMessage}>{savedMessage}</Text> : null}
 
         <Pressable
@@ -247,7 +241,7 @@ function UsageAlertsView() {
           </Text>
         </View>
 
-        {monitor?.lastError ? <ErrorCard title="Latest monitoring error" message={monitor.lastError} onRetry={retryMonitor} /> : null}
+        {monitor?.lastError ? <ErrorCard title="Latest monitoring error" message={monitor.lastError} /> : null}
 
         <View style={styles.sectionHeader}>
           <View><Text style={styles.sectionTitle}>Recent alerts</Text><Text style={styles.sectionCaption}>Saved locally on this device</Text></View>

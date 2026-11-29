@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
-import { Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   apiConfig,
@@ -15,6 +15,7 @@ import {
 } from "./index";
 import { getUnoUsageHistory, recordUnoUsage, type UnoUsageEntry } from "./deviceUsageHistory";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph } from "./_components/design";
+import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
 type ReportItem = {
@@ -30,9 +31,20 @@ let localUsageHistory: ReadonlyArray<UnoUsageEntry> = [];
 function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: number; intervalSeconds: number; deviceId?: string }) {
   const [reports, setReports] = useState<ReadonlyArray<ReportItem>>(localReports);
   const [usageHistory, setUsageHistory] = useState<ReadonlyArray<UnoUsageEntry>>(localUsageHistory);
+  const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void readDeviceNames().then((names) => {
+      if (active) setDeviceNames(names);
+    }).catch((caught: unknown) => {
+      console.error("Unable to load saved device names", caught);
+    });
+    return () => { active = false; };
+  }, []));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -140,7 +152,10 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
               const identityColor = deviceCategoryColor(device.identity.category);
               return (
                 <View key={device.id} style={[styles.reportCard, { borderColor: identityColor.border }]}>
-                  <DeviceRow device={device} />
+                  <DeviceRow
+                    device={device}
+                    name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]}
+                  />
                   <View style={styles.deviceUsage}>
                     {isUno ? (
                       <>

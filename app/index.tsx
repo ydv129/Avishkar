@@ -12,6 +12,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { recordUnoUsage } from "./deviceUsageHistory";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph, type MaterialIconName } from "./_components/design";
 import { getUsageMonitorState } from "../src/features/wifi-monitor/usageAlerts";
+import { normalizeDeviceNameKey } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 import type { UsageMonitorState } from "../src/features/wifi-monitor/usageAlerts";
 
@@ -35,6 +36,7 @@ export type DeviceIdentity = {
   type: DeviceType;
   iconLetter: string;
   source: string;
+  vendorHint: string;
   category: DeviceCategory;
 };
 
@@ -120,6 +122,7 @@ const KNOWN_DEVICE_IDENTITIES: ReadonlyArray<{
       type: "Uno Gateway Monitor",
       iconLetter: "U",
       source: "Main Network - Laptop Hotspot",
+      vendorHint: "Espressif / Arduino",
       category: "uno",
     },
   },
@@ -131,6 +134,7 @@ const KNOWN_DEVICE_IDENTITIES: ReadonlyArray<{
       type: "Gateway / Hotspot Router",
       iconLetter: "G",
       source: "Main Network - 192.168.137.1",
+      vendorHint: "Local Hotspot",
       category: "gateway",
     },
   },
@@ -142,23 +146,31 @@ const KNOWN_DEVICE_IDENTITIES: ReadonlyArray<{
       type: "Phone",
       iconLetter: "P",
       source: "Main Network - Laptop Hotspot",
+      vendorHint: "Xiaomi",
       category: "phone",
     },
   },
 ];
 
 export const getDeviceIdentity = (ip: string, mac: string): DeviceIdentity => {
-  const known = KNOWN_DEVICE_IDENTITIES.find((device) =>
-    device.ip === ip.trim() && device.mac === mac.trim().toLowerCase()
-  );
+  const normalizedMac = normalizeDeviceNameKey(mac);
+  const known = KNOWN_DEVICE_IDENTITIES.find((device) => device.mac === normalizedMac);
   if (known) return known.identity;
 
   const lastOctet = ip.trim().split(".").at(-1) ?? "";
+  const vendorHint = normalizedMac.startsWith("14:b5:cd")
+    ? "Espressif / Arduino"
+    : normalizedMac.startsWith("56:bb:b5")
+      ? "Local Hotspot"
+      : normalizedMac.startsWith("0c:f3:46")
+        ? "Xiaomi"
+        : "Unknown Vendor";
   return {
     name: lastOctet ? `DEVICE-${lastOctet}` : "DEVICE-UNKNOWN",
     type: "Unknown Client",
     iconLetter: lastOctet.charAt(0) || "?",
     source: "Main Network",
+    vendorHint,
     category: "unknown",
   };
 };
@@ -430,7 +442,7 @@ function Dashboard({
               <Text style={styles.sectionCaption}>Live devices · tap a device to open its details.</Text>
               <View style={styles.card}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
-                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[device.ipAddress]} />
+                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]} />
                 )) : <EmptyDevices loading={data.loading} />}
               </View>
               {data.error ? <ErrorCard title="Live data unavailable" message={data.error} /> : null}
@@ -450,7 +462,10 @@ function Dashboard({
                 <Text style={styles.heroDetail}>Uno wlan0 cumulative total</Text>
                 <View style={styles.liveSpeedRow}>
                   <Text style={styles.liveSpeedLabel}>Live speed</Text>
-                  <Text style={styles.speedValue}>
+                  <Text style={[
+                    styles.speedValue,
+                    data.speed?.down === 0 && data.speed.up === 0 && styles.idleSpeed,
+                  ]}>
                     {data.speed === null
                       ? data.bandwidth ? "Measuring…" : "No data"
                       : data.speed.down === 0 && data.speed.up === 0
@@ -488,7 +503,7 @@ function Dashboard({
               </View>
               <View style={styles.card}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
-                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[device.ipAddress]} />
+                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]} />
                 )) : <EmptyDevices loading={data.loading} />}
               </View>
 
@@ -679,6 +694,7 @@ const styles = StyleSheet.create({
   usageValue: { color: palette.white, fontSize: 17, fontWeight: "800", letterSpacing: -0.3 },
   speedBlock: { gap: 6, paddingTop: 12, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.07)" },
   speedValue: { color: "#C7D2FE", fontSize: 14, fontWeight: "700" },
+  idleSpeed: { color: COLORS.orange },
   bandwidthList: { gap: 14, paddingTop: 16, paddingBottom: 15 },
   interfaceRow: { gap: 6 },
   interfaceLine: { flexDirection: "row", justifyContent: "space-between" },

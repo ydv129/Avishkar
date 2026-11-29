@@ -16,7 +16,7 @@ import {
 } from "../index";
 import { getUnoUsageHistory, recordUnoUsage, type UnoUsageEntry } from "../deviceUsageHistory";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../_components/design";
-import { readDeviceNames, saveDeviceName } from "../_components/preferences";
+import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName } from "../_components/preferences";
 import { useAutoRefresh } from "../_components/useAutoRefresh";
 
 type DeviceState = {
@@ -39,17 +39,18 @@ function DeviceDetails() {
   });
   const { refreshKey, intervalSeconds } = useAutoRefresh();
   const [deviceName, setDeviceName] = useState("");
+  const [savedNames, setSavedNames] = useState<Record<string, string>>({});
   const [nameMessage, setNameMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     void readDeviceNames().then((names) => {
-      if (active) setDeviceName(names[deviceIp] ?? "");
+      if (active) setSavedNames(names);
     }).catch((caught: unknown) => {
       if (active) setNameMessage(caught instanceof Error ? caught.message : "Unable to load saved device name");
     });
     return () => { active = false; };
-  }, [deviceIp]);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -92,8 +93,20 @@ function DeviceDetails() {
     };
   }, [deviceIp, refreshKey]);
 
+  useEffect(() => {
+    const macAddress = state.device?.macAddress;
+    if (macAddress) {
+      setDeviceName(
+        savedNames[normalizeDeviceNameKey(macAddress)] ??
+        savedNames[state.device?.ipAddress ?? ""] ??
+        "",
+      );
+    }
+  }, [state.device?.macAddress, state.device?.ipAddress, savedNames]);
+
   const identity = state.device?.identity ?? getDeviceIdentity(deviceIp, "");
-  const displayedName = deviceName || identity.name;
+  const displayedName = deviceName || savedNames[normalizeDeviceNameKey(state.device?.macAddress ?? "")] ||
+    (state.device ? savedNames[state.device.ipAddress] : undefined) || identity.name;
   const color = deviceCategoryColor(identity.category);
   const totalBytes = state.bandwidth
     ? state.bandwidth.receivedBytes + state.bandwidth.sentBytes
@@ -135,7 +148,7 @@ function DeviceDetails() {
               <InfoRow label="Name" value={displayedName} />
               <InfoRow label="IP" value={state.device.ipAddress || "Not reported"} />
               <InfoRow label="MAC" value={state.device.macAddress || "Not reported"} />
-              <InfoRow label="Vendor hint" value={identity.source} />
+              <InfoRow label="Vendor hint" value={identity.vendorHint} />
               <InfoRow
                 label="Status"
                 value={state.device.reachable === null ? "Unavailable" : state.device.reachable ? "Online" : "Offline"}
@@ -217,10 +230,24 @@ function DeviceDetails() {
               />
               <Pressable onPress={() => {
                 setNameMessage(null);
-                void saveDeviceName(deviceIp, deviceName).then(() => setNameMessage("Name saved on this device."))
+                void saveDeviceName(state.device?.macAddress ?? "", deviceName, deviceIp).then((names) => {
+                  setSavedNames(names);
+                  setNameMessage("Name saved on this device.");
+                })
                   .catch((caught: unknown) => setNameMessage(caught instanceof Error ? caught.message : "Unable to save device name"));
               }} style={({ pressed }) => [styles.reportButton, pressed && styles.pressed]}>
                 <Text style={styles.reportButtonText}>Save Name</Text>
+              </Pressable>
+              <Pressable onPress={() => {
+                setNameMessage(null);
+                void saveDeviceName(state.device?.macAddress ?? "", null, deviceIp).then((names) => {
+                  setSavedNames(names);
+                  setDeviceName("");
+                  setNameMessage("Name reset to default.");
+                })
+                  .catch((caught: unknown) => setNameMessage(caught instanceof Error ? caught.message : "Unable to reset device name"));
+              }} style={({ pressed }) => [styles.resetNameButton, pressed && styles.pressed]}>
+                <Text style={styles.resetNameButtonText}>Reset Name</Text>
               </Pressable>
               {nameMessage ? <Text style={styles.nameMessage}>{nameMessage}</Text> : null}
             </View>
@@ -298,6 +325,8 @@ const styles = StyleSheet.create({
   nameMessage: { marginTop: 8, color: COLORS.green, fontSize: 12 },
   reportButton: { minHeight: 50, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 14, borderRadius: 12, backgroundColor: COLORS.blue },
   reportButtonText: { color: COLORS.white, fontSize: 14, fontWeight: "700" },
+  resetNameButton: { minHeight: 44, alignItems: "center", justifyContent: "center", marginTop: 10, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border },
+  resetNameButtonText: { color: COLORS.secondary, fontSize: 13, fontWeight: "700" },
   historyCard: { paddingHorizontal: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   historyRow: { paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: "rgba(255,255,255,0.06)" },
   historyTime: { color: palette.muted, fontSize: 12 },

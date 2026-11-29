@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   apiConfig,
@@ -13,21 +13,34 @@ import {
 } from "./index";
 import { getUnoUsageHistory, recordUnoUsage, type UnoUsageEntry } from "./deviceUsageHistory";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph } from "./_components/design";
+import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
 type Traffic = { down: number; up: number } | null;
 type SpeedPoint = { down: number; up: number; time: number };
 type PreviousBandwidth = { rx: number; tx: number; time: number };
 
-function GraphScreen({ refreshKey }: { refreshKey: number }) {
+function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; intervalSeconds: number }) {
   const [traffic, setTraffic] = useState<Traffic>(null);
   const [speedHistory, setSpeedHistory] = useState<ReadonlyArray<SpeedPoint>>([]);
   const [currentSpeed, setCurrentSpeed] = useState<SpeedPoint | null>(null);
   const [localHistory, setLocalHistory] = useState<ReadonlyArray<UnoUsageEntry>>(getUnoUsageHistory());
   const [devices, setDevices] = useState<ReturnType<typeof parseDevices>>([]);
+  const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const previousBandwidth = useRef<PreviousBandwidth | null>(null);
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void readDeviceNames().then((names) => {
+      if (active) setDeviceNames(names);
+    }).catch((caught: unknown) => {
+      console.error("Unable to load saved device names", caught);
+    });
+    return () => { active = false; };
+  }, []));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -72,6 +85,7 @@ function GraphScreen({ refreshKey }: { refreshKey: number }) {
           }
           setTraffic(counters);
           setCurrentSpeed(point);
+          setLastUpdated(now);
           if (point) setSpeedHistory((current) => [...current, point].slice(-7));
           setLoading(false);
         }
@@ -100,6 +114,9 @@ function GraphScreen({ refreshKey }: { refreshKey: number }) {
         <AppHeader liveStatus={error ? "Disconnected" : traffic ? "Connected - Main Network" : "SYNCING"} />
         <Text style={styles.title}>Usage graph</Text>
         <Text style={styles.subtitle}>Uno wlan0 interface counters only; speed shown in KB/s. Discovered phones and laptops are not individually measured.</Text>
+        <Text style={styles.subtitle}>
+          Auto refresh: {intervalSeconds}s · Last updated: {lastUpdated === null ? "Waiting for data" : new Date(lastUpdated).toLocaleTimeString()}
+        </Text>
         {error ? <ErrorCard title="Usage unavailable" message={error} /> : null}
 
         <View style={styles.metricsRow}>
@@ -167,7 +184,14 @@ function GraphScreen({ refreshKey }: { refreshKey: number }) {
         <View style={styles.devicePanel}>
           <Text style={styles.devicePanelTitle}>Discovered devices</Text>
           {devices.length > 0
-            ? devices.map((device, index) => <DeviceRow key={device.id} device={device} divider={index > 0} />)
+            ? devices.map((device, index) => (
+              <DeviceRow
+                key={device.id}
+                device={device}
+                divider={index > 0}
+                name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]}
+              />
+            ))
             : <Text style={styles.devicePanelEmpty}>No real devices reported yet.</Text>}
         </View>
 
@@ -198,8 +222,8 @@ function GraphScreen({ refreshKey }: { refreshKey: number }) {
 }
 
 export default function Graph() {
-  const { refreshKey } = useAutoRefresh();
-  return <GraphScreen refreshKey={refreshKey} />;
+  const { refreshKey, intervalSeconds } = useAutoRefresh();
+  return <GraphScreen refreshKey={refreshKey} intervalSeconds={intervalSeconds} />;
 }
 
 const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, indigo: COLORS.blue, cyan: COLORS.gold, blue: COLORS.blue, gold: COLORS.gold };
