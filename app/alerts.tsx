@@ -13,6 +13,15 @@ import {
 import { Stack } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
+  apiConfig,
+  fetchJson,
+  formatBytes,
+  getDeviceUsageStatus,
+  mergeDeviceLists,
+  parseDevices,
+  type DeviceInfo,
+} from "./index";
+import {
   DEFAULT_USAGE_ALERT_SETTINGS,
   getUsageMonitorState,
   reconcileBackgroundTask,
@@ -59,8 +68,10 @@ const formatDuration = (milliseconds: number): string => {
 };
 
 function UsageAlertsView() {
-  const { intervalSeconds } = useAutoRefresh();
+  const { intervalSeconds, refreshKey } = useAutoRefresh();
   const [monitor, setMonitor] = useState<UsageMonitorState | null>(null);
+  const [routerDevices, setRouterDevices] = useState<ReadonlyArray<DeviceInfo>>([]);
+  const [routerError, setRouterError] = useState<string | null>(null);
   const [form, setForm] = useState<AlertForm>({
     enabled: DEFAULT_USAGE_ALERT_SETTINGS.enabled,
     anomalyEnabled: DEFAULT_USAGE_ALERT_SETTINGS.anomalyEnabled,
@@ -77,6 +88,32 @@ function UsageAlertsView() {
     const state = await getUsageMonitorState();
     setMonitor(state);
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const loadRouterUsage = async (): Promise<void> => {
+      const { base, key } = apiConfig();
+      if (!base || !key) {
+        setRouterError("Mobile API configuration is missing");
+        return;
+      }
+      try {
+        const [devicePayload, usagePayload] = await Promise.all([
+          fetchJson(`${base}/api/devices`, key, controller.signal),
+          fetchJson(`${base}/api/usage`, key, controller.signal),
+        ]);
+        if (controller.signal.aborted) return;
+        setRouterDevices(mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload)));
+        setRouterError(null);
+      } catch (caught) {
+        if (!controller.signal.aborted) {
+          setRouterError(caught instanceof Error ? caught.message : "Unable to load router usage");
+        }
+      }
+    };
+    void loadRouterUsage();
+    return () => controller.abort();
+  }, [refreshKey]);
 
   useEffect(() => {
     let active = true;
@@ -152,10 +189,36 @@ function UsageAlertsView() {
         <Stack.Screen options={{ headerShown: false }} />
         <AppHeader back liveStatus={monitor?.lastError ? "WARNING" : loading ? "SYNCING" : monitor?.settings.enabled ? "LIVE" : "PAUSED"} />
         <View style={styles.titleRow}><AppIcon name="notifications-active" color={COLORS.gold} size={22} /><Text style={styles.title}>Usage alerts</Text></View>
-        <Text style={styles.subtitle}>Set traffic caps and get local reminders on this device.</Text>
+        <Text style={styles.subtitle}>Per-device router warnings plus locally configured usage reminders.</Text>
+
+        <View style={styles.sectionHeader}>
+          <View>
+            <Text style={styles.sectionTitle}>UNO-NetGuard device usage</Text>
+            <Text style={styles.sectionCaption}>Normal below 1.5 GB · warning at 1.5 GB · alert at 2 GB</Text>
+          </View>
+        </View>
+        {routerError ? <ErrorCard title="Router usage unavailable" message={routerError} /> : null}
+        {routerDevices.length > 0 ? routerDevices.map((device) => {
+          const status = getDeviceUsageStatus(device);
+          return (
+            <View key={device.id} style={styles.routerUsageCard}>
+              <View style={styles.alertTop}>
+                <Text style={styles.alertTitle}>{device.identity.name}</Text>
+                <Text style={[styles.routerUsageStatus, { color: status.color }]}>{status.label}</Text>
+              </View>
+              <Text style={styles.alertBody}>{device.ipAddress || "IP not reported"} · {device.macAddress || "MAC not reported"}</Text>
+              <Text style={styles.alertBody}>Today {formatBytes(device.dailyBytes)} · Total {formatBytes(device.bytesTotal)}</Text>
+              <Text style={styles.alertBody}>Hostname: {device.hostname || "Hostname not broadcast"}</Text>
+            </View>
+          );
+        }) : !routerError ? (
+          <View style={styles.card}>
+            <Text style={styles.emptyHistory}>No router device usage reported yet.</Text>
+          </View>
+        ) : null}
 
         <View style={styles.notice}>
-          <Text style={styles.noticeTitle}>Uno interface only</Text>
+          <Text style={styles.noticeTitle}>Local caps use Uno interface counters</Text>
           <Text style={styles.noticeText}>
             These figures measure this Uno's wlan0 traffic. Device discovery does not reveal how much data each phone or laptop uses; that requires router per-device telemetry.
           </Text>
@@ -385,6 +448,8 @@ const styles = StyleSheet.create({
   usageValue: { color: palette.white, fontSize: 13, fontWeight: "700", textAlign: "right" },
   permissionText: { marginTop: 10, color: "#CBD5E1", fontSize: 12, lineHeight: 18 },
   alertCard: { padding: 16, marginBottom: 10, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  routerUsageCard: { padding: 14, marginBottom: 10, borderRadius: 15, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  routerUsageStatus: { fontSize: 12, fontWeight: "800" },
   alertTop: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
   alertTitle: { flex: 1, color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
   alertPeriod: { color: COLORS.secondary, fontSize: 12, textTransform: "uppercase" },

@@ -1,0 +1,56 @@
+services:
+  router:
+    build: ./router
+    container_name: netguard-router
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    environment:
+      API_SECRET: ${API_SECRET:?API_SECRET must be set in .env}
+      WIFI_PASSWORD: ${WIFI_PASSWORD:?WIFI_PASSWORD must be set in .env}
+      WIFI_IFACE: ${WIFI_IFACE:-wlan0}
+      WIFI_SSID: ${WIFI_SSID:-UNO-NetGuard}
+      WAN_IFACE: ${WAN_IFACE:-eth0}
+      WIFI_CHANNEL: ${WIFI_CHANNEL:-6}
+      WIFI_COUNTRY_CODE: ${WIFI_COUNTRY_CODE:-}
+      WIFI_GATEWAY_IP: ${WIFI_GATEWAY_IP:-10.77.0.1}
+      WIFI_SUBNET: ${WIFI_SUBNET:-10.77.0.0/24}
+      DHCP_LEASE_FILE: /run/netguard/dnsmasq.leases
+
+  monitor:
+    build: ./monitor
+    container_name: netguard-monitor
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - netguard-data:/data
+    devices:
+      - /dev/ttyRPMSG0:/dev/ttyRPMSG0
+    environment:
+      API_SECRET: ${API_SECRET:?API_SECRET must be set in .env}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      VERCEL_URL: ${VERCEL_URL:-}
+      VERCEL_API_KEY: ${VERCEL_API_KEY:-}
+      ROUTER_TELEMETRY_URL: http://127.0.0.1:8080/telemetry
+      DATABASE_PATH: /data/usage.db
+    depends_on:
+      - router
+
+volumes:
+  netguard-data:

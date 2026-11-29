@@ -7,10 +7,9 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
-  parseBandwidth,
+  mergeDeviceLists,
   parseDevices,
   type DeviceInfo,
-  type BandwidthInfo,
 } from "./index";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "./_components/design";
 import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
@@ -20,8 +19,8 @@ type StatusData = {
   loading: boolean;
   error: string | null;
   devices: ReadonlyArray<DeviceInfo>;
-  bandwidth: BandwidthInfo;
-  fetchSucceeded: boolean;
+  totalBytes: number | null;
+  routerConnected: boolean;
 };
 
 function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; intervalSeconds: number }) {
@@ -29,8 +28,8 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
     loading: true,
     error: null,
     devices: [],
-    bandwidth: null,
-    fetchSucceeded: false,
+    totalBytes: null,
+    routerConnected: false,
   });
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
 
@@ -53,8 +52,8 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
           loading: false,
           error: "Mobile API configuration is missing",
           devices: [],
-          bandwidth: null,
-          fetchSucceeded: false,
+          totalBytes: null,
+          routerConnected: false,
         });
         return;
       }
@@ -65,13 +64,19 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (controller.signal.aborted) return;
-        const devices = parseDevices(devicePayload);
+        const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usage));
+        const measuredDevices = devices.filter((device) => device.bytesTotal !== null);
+        const usageSource = typeof usage === "object" && usage !== null && !Array.isArray(usage)
+          ? (usage as Record<string, unknown>).source
+          : null;
         setState({
           loading: false,
           error: null,
           devices,
-          bandwidth: parseBandwidth(usage),
-          fetchSucceeded: true,
+          totalBytes: measuredDevices.length
+            ? measuredDevices.reduce((total, device) => total + (device.bytesTotal ?? 0), 0)
+            : null,
+          routerConnected: usageSource === "uno-wifi",
         });
       } catch (caught) {
         if (!controller.signal.aborted) {
@@ -79,8 +84,8 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
             loading: false,
             error: caught instanceof Error ? caught.message : "Unable to load system status",
             devices: [],
-            bandwidth: null,
-            fetchSucceeded: false,
+            totalBytes: null,
+            routerConnected: false,
           });
         }
       }
@@ -91,18 +96,15 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
     };
   }, [refreshKey]);
 
-  const totalBandwidth = state.bandwidth
-    ? state.bandwidth.receivedBytes + state.bandwidth.sentBytes
-    : null;
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
       <StatusBar barStyle="light-content" />
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={state.fetchSucceeded ? "Connected - Main Network" : state.loading ? "SYNCING" : "Disconnected"} />
+        <AppHeader liveStatus={state.routerConnected ? "Connected - UNO-NetGuard" : state.loading ? "SYNCING" : "Disconnected"} />
         <View style={styles.titleRow}><AppIcon name="devices" color={COLORS.gold} size={22} /><Text style={styles.title}>System status</Text></View>
-        <Text style={styles.subtitle}>Live device discovery and Uno wlan0 counters. Per-device usage is unavailable.</Text>
+        <Text style={styles.subtitle}>Live router-reported device discovery and per-device WAN counters.</Text>
 
         {state.error ? <ErrorCard title="Status check failed" message={state.error} /> : null}
 
@@ -110,7 +112,7 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
           <View style={styles.heroGlow} />
           <View style={styles.heroTop}>
             <View>
-              <Text style={styles.eyebrow}>NETWORK DISCOVERY</Text>
+              <Text style={styles.eyebrow}>UNO-NETGUARD ROUTER</Text>
               <Text style={styles.heroTitle}>
                 {state.loading
                   ? "Checking…"
@@ -120,7 +122,7 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
                       ? "Devices detected"
                       : "No devices detected"}
               </Text>
-              <Text style={styles.heroCaption}>Discovered devices do not include individual usage totals.</Text>
+              <Text style={styles.heroCaption}>Device counts and WAN totals come from Uno-NetGuard telemetry.</Text>
             </View>
             {state.loading ? <ActivityIndicator color={palette.cyan} /> : (
               <View style={[styles.heroDot, state.devices.length > 0 && styles.heroDotOnline]} />
@@ -133,7 +135,7 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.sectionTitle}>Devices ({state.devices.length})</Text>
-            <Text style={styles.sectionCaption}>Live discovery · per-device usage is not reported</Text>
+            <Text style={styles.sectionCaption}>Router-reported clients</Text>
           </View>
           <AppIcon name="devices" color={COLORS.gold} size={21} />
         </View>
@@ -144,7 +146,7 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
                 key={device.id}
                 device={device}
                 divider={index > 0}
-                name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]}
+                name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
               />
             ))
             : <Text style={styles.noDevices}>{state.loading ? "Loading live device list…" : state.error ? "Device discovery unavailable." : "No real devices reported."}</Text>}
@@ -153,21 +155,21 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.sectionTitle}>Bandwidth</Text>
-            <Text style={styles.sectionCaption}>Uno wlan0 counters · not per-device</Text>
+            <Text style={styles.sectionCaption}>Sum of per-device router WAN counters</Text>
           </View>
           <AppIcon name="data-usage" color={COLORS.blue} size={21} />
         </View>
         <View style={styles.statusCard}>
           <View style={styles.statusRow}>
-            <Text style={styles.rowTitle}>Uno-only total</Text>
-            <Text style={styles.rowValue}>{totalBandwidth === null ? state.loading ? "Checking…" : "No data" : formatBytes(totalBandwidth)}</Text>
+            <Text style={styles.rowTitle}>Router device total</Text>
+            <Text style={styles.rowValue}>{state.totalBytes === null ? state.loading ? "Checking…" : "No data" : formatBytes(state.totalBytes)}</Text>
           </View>
           <View style={[styles.statusRow, styles.rowDivider]}>
             <Text style={styles.rowTitle}>Network</Text>
             <View style={styles.connectionValue}>
-              <View style={[styles.rowDot, state.fetchSucceeded ? styles.rowDotGood : styles.rowDotBad]} />
-              <Text style={[styles.rowValue, state.fetchSucceeded ? styles.rowValueGood : styles.rowValueBad]}>
-                {state.fetchSucceeded ? "Connected - Main Network" : "Disconnected"}
+              <View style={[styles.rowDot, state.routerConnected ? styles.rowDotGood : styles.rowDotBad]} />
+              <Text style={[styles.rowValue, state.routerConnected ? styles.rowValueGood : styles.rowValueBad]}>
+                {state.routerConnected ? "Connected - UNO-NetGuard" : "Disconnected"}
               </Text>
             </View>
           </View>

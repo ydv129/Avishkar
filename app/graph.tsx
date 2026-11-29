@@ -1,36 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
 import { Stack, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   apiConfig,
+  aggregateDeviceSamples,
   DeviceRow,
   fetchJson,
   formatBytes,
-  formatSpeed,
-  parseBandwidth,
+  mergeDeviceLists,
   parseDevices,
 } from "./index";
-import { getUnoUsageHistory, recordUnoUsage, type UnoUsageEntry } from "./deviceUsageHistory";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph } from "./_components/design";
 import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
-type Traffic = { down: number; up: number } | null;
-type SpeedPoint = { down: number; up: number; time: number };
-type PreviousBandwidth = { rx: number; tx: number; time: number };
-
 function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; intervalSeconds: number }) {
-  const [traffic, setTraffic] = useState<Traffic>(null);
-  const [speedHistory, setSpeedHistory] = useState<ReadonlyArray<SpeedPoint>>([]);
-  const [currentSpeed, setCurrentSpeed] = useState<SpeedPoint | null>(null);
-  const [localHistory, setLocalHistory] = useState<ReadonlyArray<UnoUsageEntry>>(getUnoUsageHistory());
   const [devices, setDevices] = useState<ReturnType<typeof parseDevices>>([]);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
-  const previousBandwidth = useRef<PreviousBandwidth | null>(null);
+  const [source, setSource] = useState<string | null>(null);
 
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -53,40 +44,18 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
       }
       setError(null);
       try {
-        const [devicePayload, body] = await Promise.all([
+        const [devicePayload, usagePayload] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (!controller.signal.aborted) {
-          const parsed = parseBandwidth(body);
-          const discoveredDevices = parseDevices(devicePayload);
-          setDevices(discoveredDevices);
-          const counters = parsed
-            ? { down: parsed.receivedBytes, up: parsed.sentBytes }
+          setDevices(mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload)));
+          const value = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
+            ? (usagePayload as Record<string, unknown>).source
             : null;
+          setSource(typeof value === "string" ? value : null);
           const now = Date.now();
-          if (parsed) {
-            recordUnoUsage(parsed, now);
-            setLocalHistory(getUnoUsageHistory());
-          }
-          const previous = previousBandwidth.current;
-          const seconds = previous ? (now - previous.time) / 1000 : 0;
-          const point = counters && previous && seconds > 0
-            ? {
-              down: Math.max(0, counters.down - previous.rx) / seconds,
-              up: Math.max(0, counters.up - previous.tx) / seconds,
-              time: now,
-            }
-            : null;
-          if (counters) {
-            previousBandwidth.current = { rx: counters.down, tx: counters.up, time: now };
-          } else {
-            previousBandwidth.current = null;
-          }
-          setTraffic(counters);
-          setCurrentSpeed(point);
           setLastUpdated(now);
-          if (point) setSpeedHistory((current) => [...current, point].slice(-7));
           setLoading(false);
         }
       } catch (caught) {
@@ -102,18 +71,33 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
     };
   }, [refreshKey]);
 
-  const down = traffic?.down ?? null;
-  const up = traffic?.up ?? null;
-  const total = down === null || up === null ? null : down + up;
+  const samples = aggregateDeviceSamples(devices);
+  const chartHistory = useMemo(() => samples.slice(-7).map((sample, index, entries) => {
+    const absoluteIndex = samples.length - entries.length + index;
+    const previous = samples[absoluteIndex - 1];
+    const elapsed = previous ? (sample.at - previous.at) / 1000 : 0;
+    const delta = previous && sample.bytesTotal >= previous.bytesTotal
+      ? sample.bytesTotal - previous.bytesTotal
+      : 0;
+    return {
+      ...sample,
+      totalSpeedKBps: elapsed > 0 ? delta / elapsed / 1024 : 0,
+      liveSpeedKBps: sample.liveKbps / 8,
+    };
+  }), [devices]);
+  const total = devices.some((device) => device.bytesTotal !== null)
+    ? devices.reduce((sum, device) => sum + (device.bytesTotal ?? 0), 0)
+    : null;
+  const currentLiveSpeed = devices.reduce((sum, device) => sum + (device.liveKbps ?? 0), 0) / 8;
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
       <StatusBar barStyle="light-content" />
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={error ? "Disconnected" : traffic ? "Connected - Main Network" : "SYNCING"} />
+        <AppHeader liveStatus={error ? "Disconnected" : source === "uno-wifi" ? "Connected - UNO-NetGuard" : lastUpdated ? "Connected - Main Network" : "SYNCING"} />
         <Text style={styles.title}>Usage graph</Text>
-        <Text style={styles.subtitle}>Uno wlan0 interface counters only; speed shown in KB/s. Discovered phones and laptops are not individually measured.</Text>
+        <Text style={styles.subtitle}>Router-reported per-device WAN usage and speed in KB/s.</Text>
         <Text style={styles.subtitle}>
           Auto refresh: {intervalSeconds}s · Last updated: {lastUpdated === null ? "Waiting for data" : new Date(lastUpdated).toLocaleTimeString()}
         </Text>
@@ -121,61 +105,58 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
 
         <View style={styles.metricsRow}>
           <View style={styles.metricCard}>
-            <View style={styles.metricHeading}><AppIcon name="data-usage" color={COLORS.blue} /><Text style={styles.metricLabel}>UNO-ONLY TOTAL</Text></View>
+            <View style={styles.metricHeading}><AppIcon name="data-usage" color={COLORS.blue} /><Text style={styles.metricLabel}>DEVICE WAN TOTAL</Text></View>
             <Text style={styles.metricValue}>{total === null ? "No data" : formatBytes(total)}</Text>
-            <Text style={styles.metricCaption}>Received + transmitted</Text>
+            <Text style={styles.metricCaption}>Sum of router-reported device counters</Text>
           </View>
           <View style={styles.metricCard}>
             <View style={styles.metricHeading}><AppIcon name="speed" color={COLORS.gold} /><Text style={styles.metricLabel}>LIVE SPEED</Text></View>
-            <Text style={[styles.metricValue, currentSpeed?.down === 0 && currentSpeed?.up === 0 && styles.idleValue]}>
-              {currentSpeed === null
-                ? traffic ? "Measuring…" : "No data"
-                : currentSpeed.down === 0 && currentSpeed.up === 0
-                  ? "Idle"
-                  : formatSpeed(currentSpeed.down + currentSpeed.up)}
+            <Text style={[styles.metricValue, currentLiveSpeed === 0 && styles.idleValue]}>
+              {devices.some((device) => device.liveKbps !== null) ? `${currentLiveSpeed.toFixed(1)} KB/s` : "No data"}
             </Text>
-            <Text style={styles.metricCaption}>Uno wlan0 · not per-device</Text>
+            <Text style={styles.metricCaption}>Aggregate per-device router rate</Text>
           </View>
         </View>
 
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.sectionTitle}>Network speed</Text>
-            <Text style={styles.sectionCaption}>Last 7 samples · approximately 30-second intervals</Text>
+            <Text style={styles.sectionCaption}>Last 7 samples · Y axis KB/s</Text>
           </View>
           <View style={styles.liveTag}><View style={styles.liveDot} /><Text style={styles.liveText}>LIVE</Text></View>
         </View>
 
         <View style={styles.chartCard}>
-          {loading && traffic === null ? (
+          {loading && lastUpdated === null ? (
             <View style={styles.emptyState}>
               <ActivityIndicator color={palette.gold} />
-              <Text style={styles.emptyTitle}>Loading Uno interface counters</Text>
+              <Text style={styles.emptyTitle}>Loading router device samples</Text>
               <LoadingSkeleton lines={3} />
             </View>
-          ) : traffic === null ? (
+          ) : devices.length === 0 ? (
             <View style={styles.emptyState}>
               <View style={styles.emptyIcon}><AppIcon name="show-chart" size={23} color={palette.gold} /></View>
-              <Text style={styles.emptyTitle}>No WLAN bandwidth data</Text>
-              <Text style={styles.emptyCaption}>The usage source has not reported Uno wlan0 counters.</Text>
+              <Text style={styles.emptyTitle}>No router device data</Text>
+              <Text style={styles.emptyCaption}>Per-device graph data appears after the Uno-NetGuard router reports samples.</Text>
             </View>
-          ) : speedHistory.length === 0 ? (
+          ) : chartHistory.length === 0 ? (
             <View style={styles.emptyState}>
               <ActivityIndicator color={palette.gold} />
-              <Text style={styles.emptyTitle}>Measuring live speed</Text>
-              <Text style={styles.emptyCaption}>The next 30-second counter reading will establish the first interval.</Text>
+              <Text style={styles.emptyTitle}>Waiting for router samples</Text>
+              <Text style={styles.emptyCaption}>The monitor records device counters every 30 seconds.</Text>
             </View>
           ) : (
             <>
               <NetworkLineGraph
-                values={speedHistory.map((item) => item.down + item.up)}
-                labels={speedHistory.map((item) => new Date(item.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}
+                values={chartHistory.map((item) => item.totalSpeedKBps)}
+                secondaryValues={chartHistory.map((item) => item.liveSpeedKBps)}
+                labels={chartHistory.map((item) => new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}
                 color={COLORS.blue}
+                secondaryColor={COLORS.gold}
               />
               <View style={styles.chartLegend}>
                 <View style={[styles.legendDot, styles.totalDot]} /><Text style={styles.chartLegendText}>Total speed</Text>
-                <View style={[styles.legendDot, styles.liveDot]} /><Text style={styles.chartLegendText}>Latest live sample</Text>
-                <View style={[styles.legendDot, styles.idleDot]} /><Text style={styles.chartLegendText}>Idle</Text>
+                <View style={[styles.legendDot, styles.liveDot]} /><Text style={styles.chartLegendText}>Live</Text>
               </View>
             </>
           )}
@@ -189,7 +170,7 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
                 key={device.id}
                 device={device}
                 divider={index > 0}
-                name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]}
+                name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
               />
             ))
             : <Text style={styles.devicePanelEmpty}>No real devices reported yet.</Text>}
@@ -197,22 +178,19 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
 
         <View style={styles.sectionHeader}>
           <View>
-            <Text style={styles.sectionTitle}>Recent samples</Text>
-            <Text style={styles.sectionCaption}>Last 20 real local Uno interface entries</Text>
+            <Text style={styles.sectionTitle}>Recent network samples</Text>
+            <Text style={styles.sectionCaption}>Last 20 aggregated router samples</Text>
           </View>
           <AppIcon name="history" size={20} color={COLORS.gold} />
         </View>
         <View style={styles.historyCard}>
-          {localHistory.length > 0 ? localHistory.slice(-20).reverse().map((entry) => (
+          {chartHistory.length > 0 ? chartHistory.slice(-20).reverse().map((entry) => (
             <View key={entry.at} style={styles.historyRow}>
               <Text style={styles.historyTime}>{new Date(entry.at).toLocaleTimeString()}</Text>
-              <Text style={styles.historyValue}>
-                {entry.intervalSpeedBytesPerSecond === null
-                  ? "Initial baseline"
-                  : `Speed ${formatSpeed(entry.intervalSpeedBytesPerSecond)}`}
-              </Text>
+              <Text style={styles.historyValue}>Cumulative WAN {formatBytes(entry.bytesTotal)}</Text>
+              <Text style={styles.historyValue}>Total {entry.totalSpeedKBps.toFixed(1)} KB/s · Live {entry.liveSpeedKBps.toFixed(1)} KB/s</Text>
             </View>
-          )) : <Text style={styles.historyEmpty}>No real samples recorded yet.</Text>}
+          )) : <Text style={styles.historyEmpty}>No router samples recorded yet.</Text>}
         </View>
 
         </View>

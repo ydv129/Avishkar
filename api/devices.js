@@ -1,3 +1,7 @@
+import { get } from "@vercel/blob";
+
+const TELEMETRY_PATH = "netguard/router-telemetry.json";
+
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -17,7 +21,7 @@ function parseDevice(value) {
       ip_address: ipAddress,
       mac_address: macAddress,
       interface: field("interface"),
-      ...(deviceName ? { name: deviceName } : {}),
+      ...(deviceName ? { name: deviceName, hostname: deviceName } : {}),
     };
   }
 
@@ -40,11 +44,63 @@ function parseDevice(value) {
     throw new Error("Gateway returned an invalid device interface");
   }
   return {
+    ...value,
+    ip: ipAddress.trim(),
+    mac: macAddress.trim().toLowerCase(),
     ip_address: ipAddress.trim(),
-    mac_address: macAddress.trim(),
+    mac_address: macAddress.trim().toLowerCase(),
+    hostname: deviceName.trim(),
     interface: deviceInterface.trim(),
-    ...(deviceName.trim() ? { name: deviceName.trim() } : {}),
   };
+}
+
+function blobStorageConfigured() {
+  return Boolean(
+    process.env.BLOB_READ_WRITE_TOKEN
+    || (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
+  );
+}
+
+async function readTelemetry() {
+  const result = await get(TELEMETRY_PATH, { access: "private", useCache: false });
+  if (!result) return null;
+  if (result.statusCode !== 200 || !result.stream) {
+    throw new Error("Router telemetry blob could not be read");
+  }
+  const body = await new Response(result.stream).json();
+  if (typeof body !== "object" || body === null || !Array.isArray(body.devices)) {
+    throw new Error("Stored router telemetry is invalid");
+  }
+  return body;
+}
+
+async function readLegacyDevices(res) {
+  const gatewayUrl = process.env.NETGUARD_GATEWAY_URL;
+  if (!gatewayUrl || !process.env.NETGUARD_GATEWAY_TOKEN) {
+    return res.status(200).json({
+      devices: [],
+      message: "No devices on UNO-NetGuard yet",
+      source: "unavailable",
+    });
+  }
+  const response = await fetch(new URL(`${gatewayUrl.replace(/\/+$/, "")}/status`), {
+    headers: { "x-api-key": process.env.NETGUARD_GATEWAY_TOKEN },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) return res.status(502).json({ error: "Gateway device source returned an error" });
+  const data = await response.json();
+  const devices = data?.devices?.devices;
+  if (!Array.isArray(devices)) {
+    return res.status(502).json({ error: "Gateway device discovery data is unavailable" });
+  }
+  return res.status(200).json({
+    devices: devices.map(parseDevice),
+    measurementScope: "device-discovery-only",
+    perDeviceUsage: {
+      available: false,
+      reason: "Device discovery does not provide per-device traffic counters.",
+    },
+  });
 }
 
 export default async function handler(req, res) {
@@ -58,32 +114,20 @@ export default async function handler(req, res) {
     return res.status(401).json({ error: "Unauthorized" });
   }
 
-  const gatewayUrl = process.env.NETGUARD_GATEWAY_URL;
-  if (!gatewayUrl || !process.env.NETGUARD_GATEWAY_TOKEN) {
-    return res.status(503).json({ error: "Gateway device source is not configured" });
-  }
-
   try {
-    const response = await fetch(new URL(`${gatewayUrl.replace(/\/+$/, "")}/status`), {
-      headers: { "x-api-key": process.env.NETGUARD_GATEWAY_TOKEN },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) return res.status(502).json({ error: "Gateway device source returned an error" });
-
-    const data = await response.json();
-    const devices = data?.devices?.devices;
-    if (!Array.isArray(devices)) {
-      return res.status(502).json({ error: "Gateway device discovery data is unavailable" });
+    if (blobStorageConfigured()) {
+      const telemetry = await readTelemetry();
+      if (telemetry) {
+        return res.status(200).json({
+          devices: telemetry.devices.map(parseDevice),
+          sampled_at: telemetry.sampled_at,
+          source: telemetry.source,
+          measurementScope: "router-per-device",
+        });
+      }
     }
-    return res.status(200).json({
-      devices: devices.map(parseDevice),
-      measurementScope: "device-discovery-only",
-      perDeviceUsage: {
-        available: false,
-        reason: "Device discovery does not provide per-device traffic counters.",
-      },
-    });
+    return await readLegacyDevices(res);
   } catch {
-    return res.status(502).json({ error: "Gateway device discovery is unavailable" });
+    return res.status(502).json({ error: "Router device telemetry is unavailable" });
   }
 }

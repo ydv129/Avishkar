@@ -9,12 +9,11 @@ import {
   formatBytes,
   formatSpeed,
   getDeviceIdentity,
-  parseBandwidth,
+  mergeDeviceLists,
   parseDevices,
-  type BandwidthInfo,
   type DeviceInfo,
+  type DeviceSample,
 } from "../index";
-import { getUnoUsageHistory, recordUnoUsage, type UnoUsageEntry } from "../deviceUsageHistory";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../_components/design";
 import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName } from "../_components/preferences";
 import { useAutoRefresh } from "../_components/useAutoRefresh";
@@ -22,20 +21,20 @@ import { useAutoRefresh } from "../_components/useAutoRefresh";
 type DeviceState = {
   loading: boolean;
   error: string | null;
+  source: string | null;
   device: DeviceInfo | null;
-  bandwidth: BandwidthInfo;
-  history: ReadonlyArray<UnoUsageEntry>;
+  history: ReadonlyArray<DeviceSample>;
 };
 
 function DeviceDetails() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const deviceIp = Array.isArray(id) ? id[0] ?? "" : id ?? "";
+  const deviceKey = Array.isArray(id) ? id[0] ?? "" : id ?? "";
   const [state, setState] = useState<DeviceState>({
     loading: true,
     error: null,
+    source: null,
     device: null,
-    bandwidth: null,
-    history: getUnoUsageHistory(),
+    history: [],
   });
   const { refreshKey, intervalSeconds } = useAutoRefresh();
   const [deviceName, setDeviceName] = useState("");
@@ -66,16 +65,20 @@ function DeviceDetails() {
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (controller.signal.aborted) return;
-        const devices = parseDevices(devicePayload);
-        const device = devices.find((candidate) => candidate.ipAddress === deviceIp) ?? null;
-        const bandwidth = parseBandwidth(usagePayload);
-        if (bandwidth) recordUnoUsage(bandwidth);
+        const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload));
+        const normalizedKey = deviceKey.toLowerCase();
+        const device = devices.find((candidate) =>
+          candidate.macAddress.toLowerCase() === normalizedKey || candidate.ipAddress === deviceKey
+        ) ?? null;
+        const sourceValue = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
+          ? (usagePayload as Record<string, unknown>).source
+          : null;
         setState({
           loading: false,
           error: null,
+          source: typeof sourceValue === "string" ? sourceValue : null,
           device,
-          bandwidth,
-          history: getUnoUsageHistory(),
+          history: device?.samples ?? [],
         });
       } catch (caught) {
         if (!controller.signal.aborted) {
@@ -91,31 +94,28 @@ function DeviceDetails() {
     return () => {
       controller.abort();
     };
-  }, [deviceIp, refreshKey]);
+  }, [deviceKey, refreshKey]);
 
   useEffect(() => {
     const macAddress = state.device?.macAddress;
     if (macAddress) {
       setDeviceName(
         savedNames[normalizeDeviceNameKey(macAddress)] ??
-        savedNames[state.device?.ipAddress ?? ""] ??
         "",
       );
     }
   }, [state.device?.macAddress, state.device?.ipAddress, savedNames]);
 
-  const identity = state.device?.identity ?? getDeviceIdentity(deviceIp, "");
-  const displayedName = deviceName || savedNames[normalizeDeviceNameKey(state.device?.macAddress ?? "")] ||
-    (state.device ? savedNames[state.device.ipAddress] : undefined) || identity.name;
+  const identity = state.device?.identity ?? getDeviceIdentity("", "");
+  const displayedName = deviceName ||
+    savedNames[normalizeDeviceNameKey(state.device?.macAddress ?? "")] ||
+    state.device?.hostname || identity.name;
   const color = deviceCategoryColor(identity.category);
-  const totalBytes = state.bandwidth
-    ? state.bandwidth.receivedBytes + state.bandwidth.sentBytes
-    : null;
   const speedEntries = useMemo(
-    () => state.history.filter((entry) => entry.intervalSpeedBytesPerSecond !== null).slice(-7),
+    () => state.history.slice(-7),
     [state.history],
   );
-  const maximumSpeed = Math.max(1, ...speedEntries.map((entry) => entry.intervalSpeedBytesPerSecond ?? 0));
+  const maximumSpeed = Math.max(1, ...speedEntries.map((entry) => entry.liveKbps / 8));
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
@@ -123,7 +123,13 @@ function DeviceDetails() {
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={state.error ? "Disconnected" : state.device ? "Connected - Main Network" : "SYNCING"} />
+        <AppHeader liveStatus={
+          state.error
+            ? "Disconnected"
+            : state.device && state.source === "uno-wifi"
+              ? "Connected - UNO-NetGuard"
+              : state.device ? "Connected - Main Network" : "SYNCING"
+        } />
         <View style={styles.titleRow}>
           <AppIcon
             name={identity.category === "uno" ? "security" : identity.category === "gateway" ? "router" : identity.category === "phone" ? "smartphone" : "device-unknown"}
@@ -148,42 +154,42 @@ function DeviceDetails() {
               <InfoRow label="Name" value={displayedName} />
               <InfoRow label="IP" value={state.device.ipAddress || "Not reported"} />
               <InfoRow label="MAC" value={state.device.macAddress || "Not reported"} />
+              <InfoRow label="Hostname" value={state.device.hostname || "Hostname not broadcast"} />
               <InfoRow label="Vendor hint" value={identity.vendorHint} />
               <InfoRow
                 label="Status"
                 value={state.device.reachable === null ? "Unavailable" : state.device.reachable ? "Online" : "Offline"}
               />
-            </View>
-
-            <View style={styles.notice}>
-              <View style={styles.noticeTitleRow}><AppIcon name="info-outline" size={18} color={COLORS.orange} /><Text style={styles.noticeTitle}>Per-device traffic is unavailable</Text></View>
-              <Text style={styles.noticeBody}>
-                Per-device usage needs router telemetry or a device agent. Showing Uno-only total labelled clearly; these interface counters are not attributed to this device.
-              </Text>
+              <InfoRow label="First seen" value={state.device.firstSeen ? new Date(state.device.firstSeen).toLocaleString() : "Not reported"} />
+              <InfoRow label="Last seen" value={state.device.lastSeen ? new Date(state.device.lastSeen).toLocaleString() : "Not reported"} />
             </View>
 
             <View style={styles.metricsCard}>
-              <View style={styles.metricHeading}><AppIcon name="data-usage" color={COLORS.blue} /><Text style={styles.metricLabel}>UNO-ONLY TOTAL - NOT PER-DEVICE</Text></View>
-              <Text style={styles.total}>{formatBytes(totalBytes)}</Text>
-              <View style={styles.metricHeading}><AppIcon name="speed" color={COLORS.gold} /><Text style={styles.metricLabel}>LIVE SPEED FOR THIS DEVICE</Text></View>
-              <Text style={styles.speed}>Per-device speed unavailable</Text>
+              <View style={styles.metricHeading}><AppIcon name="data-usage" color={COLORS.blue} /><Text style={styles.metricLabel}>THIS DEVICE · WAN TOTAL</Text></View>
+              <Text style={styles.total}>{formatBytes(state.device.bytesTotal)}</Text>
+              <Text style={styles.metricCaption}>Today: {formatBytes(state.device.dailyBytes)}</Text>
+              <View style={styles.metricHeading}><AppIcon name="speed" color={COLORS.gold} /><Text style={styles.metricLabel}>LIVE SPEED</Text></View>
+              <Text style={styles.speed}>
+                {state.device.liveKbps === null ? "No router sample" : `${(state.device.liveKbps / 8).toFixed(1)} KB/s`}
+              </Text>
+              {state.device.warn ? <Text style={styles.warning}>2 GB daily limit reached</Text> : null}
             </View>
 
             <View style={styles.sectionHeader}>
               <View>
-                <Text style={styles.sectionTitle}>Uno-only speed history</Text>
-                <Text style={styles.sectionCaption}>Last 7 observed intervals · not this device's traffic</Text>
+                <Text style={styles.sectionTitle}>Device speed history</Text>
+                <Text style={styles.sectionCaption}>Last 7 router samples · approximately 30-second intervals</Text>
               </View>
             </View>
             <View style={styles.chartCard}>
               {speedEntries.length > 0 ? (
                 <View style={styles.chart}>
                   {speedEntries.map((entry) => {
-                    const speed = entry.intervalSpeedBytesPerSecond ?? 0;
+                    const speed = entry.liveKbps / 8;
                     const height = Math.max(5, (speed / maximumSpeed) * 100);
                     return (
                       <View key={entry.at} style={styles.chartColumn}>
-                        <Text style={styles.barValue}>{formatSpeed(speed)}</Text>
+                        <Text style={styles.barValue}>{formatSpeed(speed * 1024)}</Text>
                         <View style={styles.barTrack}>
                           <View style={[styles.barFill, { height: `${height}%` }]} />
                         </View>
@@ -193,29 +199,25 @@ function DeviceDetails() {
                   })}
                 </View>
               ) : (
-                <Text style={styles.noData}>No measured Uno speed intervals yet.</Text>
+                <Text style={styles.noData}>No per-device speed samples yet.</Text>
               )}
             </View>
 
             <View style={styles.sectionHeader}>
               <View>
-                <Text style={styles.sectionTitle}>Recent local entries</Text>
-                <Text style={styles.sectionCaption}>Up to 20 real Uno counter readings · app memory only</Text>
+                <Text style={styles.sectionTitle}>Recent device samples</Text>
+                <Text style={styles.sectionCaption}>Latest 20 router samples for this MAC address</Text>
               </View>
             </View>
             <View style={styles.historyCard}>
               {state.history.length > 0 ? state.history.slice(-20).reverse().map((entry) => (
                 <View key={entry.at} style={styles.historyRow}>
                   <Text style={styles.historyTime}>{new Date(entry.at).toLocaleString()}</Text>
-                  <Text style={styles.historyValue}>
-                    Uno-only total {formatBytes(entry.receivedBytes + entry.sentBytes)}
-                  </Text>
-                  <Text style={styles.historyValue}>
-                    {entry.intervalBytes === null ? "Initial baseline" : `Interval ${formatBytes(entry.intervalBytes)}`}
-                  </Text>
+                  <Text style={styles.historyValue}>WAN total {formatBytes(entry.bytesTotal)}</Text>
+                  <Text style={styles.historyValue}>Today {formatBytes(entry.dailyBytes)} · Live {(entry.liveKbps / 8).toFixed(1)} KB/s</Text>
                 </View>
               )) : (
-                <Text style={styles.noData}>No real counter readings collected yet.</Text>
+                <Text style={styles.noData}>No router samples collected for this device yet.</Text>
               )}
             </View>
             <View style={styles.renameCard}>
@@ -230,7 +232,7 @@ function DeviceDetails() {
               />
               <Pressable onPress={() => {
                 setNameMessage(null);
-                void saveDeviceName(state.device?.macAddress ?? "", deviceName, deviceIp).then((names) => {
+                void saveDeviceName(state.device?.macAddress ?? "", deviceName, state.device?.ipAddress).then((names) => {
                   setSavedNames(names);
                   setNameMessage("Name saved on this device.");
                 })
@@ -240,7 +242,7 @@ function DeviceDetails() {
               </Pressable>
               <Pressable onPress={() => {
                 setNameMessage(null);
-                void saveDeviceName(state.device?.macAddress ?? "", null, deviceIp).then((names) => {
+                void saveDeviceName(state.device?.macAddress ?? "", null, state.device?.ipAddress).then((names) => {
                   setSavedNames(names);
                   setDeviceName("");
                   setNameMessage("Name reset to default.");
@@ -251,7 +253,7 @@ function DeviceDetails() {
               </Pressable>
               {nameMessage ? <Text style={styles.nameMessage}>{nameMessage}</Text> : null}
             </View>
-            <Link href={{ pathname: "/reports", params: { deviceId: deviceIp } }} asChild>
+            <Link href={{ pathname: "/reports", params: { deviceId: state.device.macAddress || state.device.ipAddress } }} asChild>
               <Pressable style={({ pressed }) => [styles.reportButton, pressed && styles.pressed]}>
                 <Text style={styles.reportButtonText}>View Individual Reports</Text>
                 <AppIcon name="arrow-forward" color={COLORS.white} size={18} />
@@ -307,6 +309,8 @@ const styles = StyleSheet.create({
   metricsCard: { padding: 16, marginTop: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.blue },
   metricLabel: { color: palette.muted, fontSize: 12, fontWeight: "800", letterSpacing: 0.5 },
   total: { marginTop: 5, marginBottom: 13, color: palette.white, fontSize: 25, fontWeight: "800" },
+  metricCaption: { marginBottom: 13, color: palette.secondary, fontSize: 12 },
+  warning: { marginTop: 8, color: COLORS.red, fontSize: 13, fontWeight: "800" },
   speed: { marginTop: 5, color: "#C7D2FE", fontSize: 14, fontWeight: "700" },
   sectionHeader: { marginTop: 20, marginBottom: 9 },
   sectionTitle: { color: palette.white, fontSize: 14, fontWeight: "700" },

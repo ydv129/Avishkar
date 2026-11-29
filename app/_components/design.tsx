@@ -94,21 +94,29 @@ export function AppHeader({
 
 export function NetworkLineGraph({
   values,
+  secondaryValues,
   labels,
   color = COLORS.blue,
+  secondaryColor = COLORS.gold,
 }: {
   values: ReadonlyArray<number>;
+  secondaryValues?: ReadonlyArray<number>;
   labels: ReadonlyArray<string>;
   color?: string;
+  secondaryColor?: string;
 }) {
   const [width, setWidth] = useState(0);
   const height = 136;
   const onLayout = (event: LayoutChangeEvent): void => setWidth(event.nativeEvent.layout.width);
-  const maximum = Math.max(1, ...values);
-  const points = values.map((value, index) => ({
-    x: values.length < 2 ? width / 2 : (index / (values.length - 1)) * width,
+  const maximum = Math.max(1, ...values, ...(secondaryValues ?? []));
+  const pointsFor = (series: ReadonlyArray<number>) => series.map((value, index) => ({
+    x: series.length < 2 ? width / 2 : (index / (series.length - 1)) * width,
     y: height - (Math.max(0, value) / maximum) * (height - 16) - 8,
   }));
+  const series = [
+    { points: pointsFor(values), color, key: "primary" },
+    ...(secondaryValues ? [{ points: pointsFor(secondaryValues), color: secondaryColor, key: "secondary" }] : []),
+  ];
   const formatScale = (value: number): string =>
     value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M`
       : value >= 1_000 ? `${(value / 1_000).toFixed(1)}K`
@@ -125,34 +133,38 @@ export function NetworkLineGraph({
         {[0, 0.5, 1].map((fraction) => (
           <View key={fraction} style={[styles.gridLine, { top: `${fraction * 100}%` }]} />
         ))}
-        {points.slice(0, -1).map((point, index) => {
-          const next = points[index + 1];
-          if (!next) return null;
-          const dx = next.x - point.x;
-          const dy = next.y - point.y;
-          const length = Math.sqrt(dx * dx + dy * dy);
-          const angle = Math.atan2(dy, dx);
-          return (
-            <View
-              key={`line-${index}`}
-              style={[
-                styles.graphSegment,
-                {
-                  left: (point.x + next.x) / 2 - length / 2,
-                  top: (point.y + next.y) / 2 - 1,
-                  width: length,
-                  backgroundColor: color,
-                  transform: [{ rotate: `${angle}rad` }],
-                },
-              ]}
-            />
-          );
-        })}
-        {points.map((point, index) => (
-          <View
-            key={`point-${index}`}
-            style={[styles.graphPoint, { left: point.x - 4, top: point.y - 4, backgroundColor: color }]}
-          />
+        {series.map((item) => (
+          <View key={item.key} pointerEvents="none">
+            {item.points.slice(0, -1).map((point, index) => {
+              const next = item.points[index + 1];
+              if (!next) return null;
+              const dx = next.x - point.x;
+              const dy = next.y - point.y;
+              const length = Math.sqrt(dx * dx + dy * dy);
+              const angle = Math.atan2(dy, dx);
+              return (
+                <View
+                  key={`line-${index}`}
+                  style={[
+                    styles.graphSegment,
+                    {
+                      left: (point.x + next.x) / 2 - length / 2,
+                      top: (point.y + next.y) / 2 - 1,
+                      width: length,
+                      backgroundColor: item.color,
+                      transform: [{ rotate: `${angle}rad` }],
+                    },
+                  ]}
+                />
+              );
+            })}
+            {item.points.map((point, index) => (
+              <View
+                key={`point-${index}`}
+                style={[styles.graphPoint, { left: point.x - 4, top: point.y - 4, backgroundColor: item.color }]}
+              />
+            ))}
+          </View>
         ))}
       </View>
       <View style={styles.graphLabels}>

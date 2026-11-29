@@ -9,8 +9,7 @@ import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName, REFRESH_INTERV
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
 type SettingsData = {
-  gatewayOnline: boolean | null;
-  guardReady: boolean | null;
+  routerOnline: boolean;
 };
 
 const config = (): { base: string; key: string } => {
@@ -23,9 +22,6 @@ const config = (): { base: string; key: string } => {
   };
 };
 
-const asRecord = (value: unknown): Record<string, unknown> | null =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
-
 function SettingsView({
   refreshKey,
   intervalSeconds,
@@ -35,7 +31,7 @@ function SettingsView({
   intervalSeconds: number;
   setRefreshInterval: (seconds: 5 | 10 | 30 | 60) => Promise<void>;
 }) {
-  const [settings, setSettings] = useState<SettingsData>({ gatewayOnline: null, guardReady: null });
+  const [settings, setSettings] = useState<SettingsData>({ routerOnline: false });
   const [devices, setDevices] = useState<ReadonlyArray<DeviceInfo>>([]);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
@@ -58,24 +54,15 @@ function SettingsView({
       setLoading(true);
       setError(null);
       try {
-        const [response, devicePayload] = await Promise.all([
-          fetch(`${base}/api/status`, { headers: { "x-api-key": key }, signal: controller.signal }),
+        const [usagePayload, devicePayload] = await Promise.all([
+          fetchJson(`${base}/api/usage`, key, controller.signal),
           fetchJson(`${base}/api/devices`, key, controller.signal),
         ]);
-        const body: unknown = await response.json();
-        if (!response.ok) {
-          const message = asRecord(body)?.error;
-          throw new Error(typeof message === "string" ? message : `Settings request failed (${response.status})`);
-        }
-        const value = asRecord(body);
-        if (!value) throw new Error("Status response was not a JSON object");
         if (controller.signal.aborted) return;
-        const guard = asRecord(value.guard);
-        const nextSettings = {
-          gatewayOnline: true,
-          guardReady: typeof guard?.ready === "boolean" ? guard.ready : null,
-        };
-        setSettings(nextSettings);
+        const usageSource = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
+          ? (usagePayload as Record<string, unknown>).source
+          : null;
+        setSettings({ routerOnline: usageSource === "uno-wifi" });
         setDevices(parseDevices(devicePayload));
         setLoading(false);
       } catch (caught) {
@@ -159,7 +146,7 @@ function SettingsView({
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={settings.gatewayOnline ? "Connected - Main Network" : loading ? "SYNCING" : "Disconnected"} />
+        <AppHeader liveStatus={settings.routerOnline ? "Connected - UNO-NetGuard" : loading ? "SYNCING" : "Disconnected"} />
         <View style={styles.titleRow}><AppIcon name="settings" color={COLORS.gold} size={22} /><Text style={styles.title}>Settings</Text></View>
         <Text style={styles.subtitle}>Auto refresh, device names, and app information.</Text>
 
@@ -192,11 +179,11 @@ function SettingsView({
             <View key={device.id} style={[styles.nameRow, index > 0 && styles.separator]}>
               <View style={styles.nameInputCopy}>
                 <Text style={styles.gatewayTitle}>
-                  {deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress] || device.identity.name}
+                  {deviceNames[normalizeDeviceNameKey(device.macAddress)] || device.identity.name}
                 </Text>
                 <Text style={styles.gatewayCaption}>{device.ipAddress}</Text>
                 <TextInput
-                  value={nameDrafts[normalizeDeviceNameKey(device.macAddress)] ?? deviceNames[normalizeDeviceNameKey(device.macAddress)] ?? deviceNames[device.ipAddress] ?? ""}
+                  value={nameDrafts[normalizeDeviceNameKey(device.macAddress)] ?? deviceNames[normalizeDeviceNameKey(device.macAddress)] ?? ""}
                   onChangeText={(value) => setNameDrafts((current) => ({ ...current, [normalizeDeviceNameKey(device.macAddress)]: value }))}
                   placeholder={device.identity.name}
                   placeholderTextColor={COLORS.secondary}
@@ -223,9 +210,9 @@ function SettingsView({
           <View style={[styles.detailRow, styles.separator, styles.aboutStatus]}>
             <Text style={styles.detailLabel}>Network</Text>
             <View style={styles.connectionValue}>
-              <View style={[styles.connectionDot, settings.gatewayOnline ? styles.connectionDotOnline : styles.connectionDotOffline]} />
-              <Text style={[styles.detailValue, settings.gatewayOnline ? styles.goodText : styles.disconnectedText]}>
-                {settings.gatewayOnline ? "Connected - Main Network" : "Disconnected"}
+              <View style={[styles.connectionDot, settings.routerOnline ? styles.connectionDotOnline : styles.connectionDotOffline]} />
+              <Text style={[styles.detailValue, settings.routerOnline ? styles.goodText : styles.disconnectedText]}>
+                {settings.routerOnline ? "Connected - UNO-NetGuard" : "Disconnected"}
               </Text>
             </View>
           </View>
@@ -233,7 +220,7 @@ function SettingsView({
         {preferenceError ? <Text style={styles.preferenceError}>{preferenceError}</Text> : null}
 
         <View style={styles.sectionHeader}>
-          <View><Text style={styles.sectionTitle}>Usage alerts</Text><Text style={styles.sectionCaption}>Configure Uno wlan0 caps and notifications</Text></View>
+          <View><Text style={styles.sectionTitle}>Usage alerts</Text><Text style={styles.sectionCaption}>Router device warnings and local reminders</Text></View>
         </View>
         <View style={styles.simCard}>
           <Text style={styles.simCaption}>

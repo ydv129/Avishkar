@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Pressable,
   ScrollView,
@@ -9,7 +9,6 @@ import {
 } from "react-native";
 import { Link, Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { recordUnoUsage } from "./deviceUsageHistory";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph, type MaterialIconName } from "./_components/design";
 import { getUsageMonitorState } from "../src/features/wifi-monitor/usageAlerts";
 import { normalizeDeviceNameKey } from "./_components/preferences";
@@ -21,7 +20,41 @@ export type DeviceInfo = {
   ipAddress: string;
   macAddress: string;
   reachable: boolean | null;
+  hostname: string;
+  bytesTotal: number | null;
+  dailyBytes: number | null;
+  liveKbps: number | null;
+  warn: boolean;
+  firstSeen: string | null;
+  lastSeen: string | null;
+  samples: ReadonlyArray<DeviceSample>;
   identity: DeviceIdentity;
+};
+
+export type DeviceSample = {
+  at: number;
+  bytesTotal: number;
+  dailyBytes: number;
+  liveKbps: number;
+};
+
+export type NetworkSample = {
+  at: number;
+  bytesTotal: number;
+  liveKbps: number;
+};
+
+export const getDeviceUsageStatus = (
+  device: Pick<DeviceInfo, "dailyBytes" | "warn">,
+): { label: string; color: string } => {
+  if (device.warn || (device.dailyBytes !== null && device.dailyBytes >= 2 * 1024 ** 3)) {
+    return { label: "2 GB alert", color: COLORS.red };
+  }
+  if (device.dailyBytes !== null && device.dailyBytes >= 1.5 * 1024 ** 3) {
+    return { label: "Usage is high", color: COLORS.orange };
+  }
+  if (device.dailyBytes === null) return { label: "Usage unavailable", color: COLORS.secondary };
+  return { label: "Normal", color: COLORS.green };
 };
 
 export type DeviceCategory = "uno" | "gateway" | "phone" | "unknown";
@@ -46,25 +79,12 @@ export type BandwidthInfo = {
   interfaceName: string;
 } | null;
 
-type SpeedPoint = {
-  down: number;
-  up: number;
-  time: number;
-};
-
-type PreviousBandwidth = {
-  rx: number;
-  tx: number;
-  time: number;
-};
-
 type DashboardData = {
   loading: boolean;
   error: string | null;
   devices: ReadonlyArray<DeviceInfo>;
-  bandwidth: BandwidthInfo;
-  speed: SpeedPoint | null;
-  speedHistory: ReadonlyArray<SpeedPoint>;
+  source: string | null;
+  connected: boolean;
 };
 
 type RecordValue = Record<string, unknown>;
@@ -164,6 +184,8 @@ export const getDeviceIdentity = (ip: string, mac: string): DeviceIdentity => {
       ? "Local Hotspot"
       : normalizedMac.startsWith("0c:f3:46")
         ? "Xiaomi"
+      : /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(normalizedMac)
+        ? `OUI ${normalizedMac.slice(0, 8).toUpperCase()}`
         : "Unknown Vendor";
   return {
     name: lastOctet ? `DEVICE-${lastOctet}` : "DEVICE-UNKNOWN",
@@ -199,14 +221,90 @@ export const parseDevices = (payload: unknown): ReadonlyArray<DeviceInfo> =>
     const ipAddress = stringField(record, "ip_address", "ip", "address");
     const macAddress = stringField(record, "mac_address", "mac");
     if (!ipAddress && !macAddress) return [];
+    const hostname = stringField(record, "hostname", "device_name");
+    const baseIdentity = getDeviceIdentity(ipAddress, macAddress);
+    const rawSamples = Array.isArray(record.samples) ? record.samples : [];
+    const samples = rawSamples.flatMap((sample): ReadonlyArray<DeviceSample> => {
+      const sampleRecord = asRecord(sample);
+      if (!sampleRecord) return [];
+      const at = typeof sampleRecord.at === "string" ? Date.parse(sampleRecord.at) : sampleRecord.at;
+      const bytesTotal = numberField(sampleRecord, "bytes_total", "bytesTotal");
+      const dailyBytes = numberField(sampleRecord, "daily_bytes", "dailyBytes") ?? 0;
+      const liveKbps = sampleRecord.live_kbps ?? sampleRecord.liveKbps;
+      if (
+        typeof at !== "number" || !Number.isFinite(at)
+        || bytesTotal === null
+        || typeof liveKbps !== "number" || !Number.isFinite(liveKbps) || liveKbps < 0
+      ) return [];
+      return [{ at, bytesTotal, dailyBytes, liveKbps }];
+    }).sort((left, right) => left.at - right.at);
+    const liveKbps = record.live_kbps ?? record.liveKbps;
     return [{
-      id: ipAddress || macAddress,
+      id: macAddress || ipAddress,
       ipAddress,
-      macAddress,
-      reachable: typeof record.reachable === "boolean" ? record.reachable : null,
-      identity: getDeviceIdentity(ipAddress, macAddress),
+      macAddress: macAddress.toLowerCase(),
+      reachable: typeof record.online === "boolean"
+        ? record.online
+        : typeof record.reachable === "boolean" ? record.reachable : null,
+      hostname,
+      bytesTotal: numberField(record, "bytes_total", "bytesTotal", "bytes"),
+      dailyBytes: numberField(record, "daily_bytes", "dailyBytes"),
+      liveKbps: typeof liveKbps === "number" && Number.isFinite(liveKbps) && liveKbps >= 0
+        ? liveKbps
+        : null,
+      warn: typeof record.warn === "boolean" ? record.warn : false,
+      firstSeen: stringField(record, "first_seen", "firstSeen") || null,
+      lastSeen: stringField(record, "last_seen", "lastSeen") || null,
+      samples,
+      identity: hostname ? { ...baseIdentity, name: hostname } : baseIdentity,
     }];
   });
+
+export const mergeDeviceLists = (
+  ...lists: ReadonlyArray<ReadonlyArray<DeviceInfo>>
+): ReadonlyArray<DeviceInfo> => {
+  const devices = new Map<string, DeviceInfo>();
+  for (const list of lists) {
+    for (const device of list) {
+      const key = normalizeDeviceNameKey(device.macAddress) || device.ipAddress;
+      if (!key) continue;
+      const previous = devices.get(key);
+      devices.set(key, previous ? {
+        ...previous,
+        ...device,
+        hostname: device.hostname || previous.hostname,
+        bytesTotal: device.bytesTotal ?? previous.bytesTotal,
+        dailyBytes: device.dailyBytes ?? previous.dailyBytes,
+        liveKbps: device.liveKbps ?? previous.liveKbps,
+        firstSeen: device.firstSeen ?? previous.firstSeen,
+        lastSeen: device.lastSeen ?? previous.lastSeen,
+        samples: device.samples.length ? device.samples : previous.samples,
+      } : device);
+    }
+  }
+  return [...devices.values()];
+};
+
+export const aggregateDeviceSamples = (
+  devices: ReadonlyArray<DeviceInfo>,
+): ReadonlyArray<NetworkSample> => {
+  const aggregate = new Map<number, NetworkSample>();
+  for (const device of devices) {
+    for (const sample of device.samples) {
+      const current = aggregate.get(sample.at) ?? {
+        at: sample.at,
+        bytesTotal: 0,
+        liveKbps: 0,
+      };
+      aggregate.set(sample.at, {
+        at: sample.at,
+        bytesTotal: current.bytesTotal + sample.bytesTotal,
+        liveKbps: current.liveKbps + sample.liveKbps,
+      });
+    }
+  }
+  return [...aggregate.values()].sort((left, right) => left.at - right.at);
+};
 
 const bandwidthCounters = (value: unknown): Omit<NonNullable<BandwidthInfo>, "interfaceName"> | null => {
   const record = asRecord(value);
@@ -240,6 +338,7 @@ export const parseBandwidth = (payload: unknown): BandwidthInfo => {
 
 export function DeviceRow({ device, divider = false, name }: { device: DeviceInfo; divider?: boolean; name?: string }) {
   const color = deviceCategoryColor(device.identity.category);
+  const usageStatus = getDeviceUsageStatus(device);
   const icon: MaterialIconName = device.identity.category === "uno"
     ? "security"
     : device.identity.category === "gateway"
@@ -255,9 +354,9 @@ export function DeviceRow({ device, divider = false, name }: { device: DeviceInf
         { backgroundColor: color.background, borderColor: color.border },
         pressed && styles.deviceRowPressed,
       ]}
-      accessibilityRole={device.ipAddress ? "button" : undefined}
+      accessibilityRole={device.ipAddress || device.macAddress ? "button" : undefined}
       accessibilityLabel={`${device.identity.name}, ${device.identity.type}`}
-      disabled={!device.ipAddress}
+      disabled={!device.ipAddress && !device.macAddress}
     >
       <View style={[styles.deviceAvatar, { backgroundColor: color.background, borderColor: color.border }]}>
         <AppIcon name={icon} size={22} color={color.text} />
@@ -274,34 +373,25 @@ export function DeviceRow({ device, divider = false, name }: { device: DeviceInf
         </View>
         <Text style={styles.deviceAddress}>{device.ipAddress || "IP not reported"}</Text>
         <Text style={styles.deviceMac}>{device.macAddress || "MAC not reported"}</Text>
+        <Text style={styles.deviceDetail}>Hostname: {device.hostname || "Hostname not broadcast"}</Text>
+        <Text style={styles.deviceDetail}>Vendor hint: {device.identity.vendorHint}</Text>
+        <Text style={styles.deviceDetail}>
+          Total: {formatBytes(device.bytesTotal)} · Today: {formatBytes(device.dailyBytes)} · Live: {device.liveKbps === null ? "—" : `${(device.liveKbps / 8).toFixed(1)} KB/s`}
+        </Text>
+        <Text style={[styles.deviceUsageStatus, { color: usageStatus.color }]}>{usageStatus.label}</Text>
         <Text style={[styles.deviceType, { color: color.text }]}>{device.identity.type}</Text>
         <Text style={styles.deviceSource}>{device.identity.source}</Text>
       </View>
-      {device.ipAddress ? <AppIcon name="arrow-forward" size={18} color={COLORS.secondary} /> : null}
+      {device.ipAddress || device.macAddress ? <AppIcon name="arrow-forward" size={18} color={COLORS.secondary} /> : null}
     </Pressable>
   );
-  if (!device.ipAddress) return row;
+  if (!device.ipAddress && !device.macAddress) return row;
   return (
-    <Link href={{ pathname: "/device/[id]", params: { id: device.ipAddress } }} asChild>
+    <Link href={{ pathname: "/device/[id]", params: { id: device.macAddress || device.ipAddress } }} asChild>
       {row}
     </Link>
   );
 }
-
-const speedForInterval = (
-  current: NonNullable<BandwidthInfo>,
-  previous: PreviousBandwidth | null,
-  time: number,
-): SpeedPoint | null => {
-  if (!previous) return null;
-  const seconds = (time - previous.time) / 1000;
-  if (seconds <= 0) return null;
-  return {
-    down: Math.max(0, current.receivedBytes - previous.rx) / seconds,
-    up: Math.max(0, current.sentBytes - previous.tx) / seconds,
-    time,
-  };
-};
 
 export const fetchJson = async (url: string, key: string, signal: AbortSignal): Promise<unknown> => {
   const response = await fetch(url, { headers: { "x-api-key": key }, signal });
@@ -340,15 +430,12 @@ function Dashboard({
     loading: true,
     error: null,
     devices: [],
-    bandwidth: null,
-    speed: null,
-    speedHistory: [],
+    source: null,
+    connected: false,
   });
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [alerts, setAlerts] = useState<UsageMonitorState["recentAlerts"]>([]);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
-  const previousBandwidth = useRef<PreviousBandwidth | null>(null);
-
   useEffect(() => {
     const controller = new AbortController();
     const load = async (): Promise<void> => {
@@ -358,42 +445,27 @@ function Dashboard({
           loading: false,
           error: "Mobile API configuration is missing",
           devices: [],
-          bandwidth: null,
-          speed: null,
-          speedHistory: [],
+          source: null,
+          connected: false,
         });
         return;
       }
-      setData((current) => ({ ...current, loading: current.bandwidth === null, error: null }));
+      setData((current) => ({ ...current, loading: current.devices.length === 0, error: null }));
       try {
-        const [devices, bandwidth] = await Promise.all([
+        const [devicePayload, usagePayload] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (controller.signal.aborted) return;
-        const currentBandwidth = parseBandwidth(bandwidth);
         const now = Date.now();
-        if (currentBandwidth) recordUnoUsage(currentBandwidth, now);
-        const sample = currentBandwidth
-          ? speedForInterval(currentBandwidth, previousBandwidth.current, now)
-          : null;
-        if (currentBandwidth) {
-          previousBandwidth.current = {
-            rx: currentBandwidth.receivedBytes,
-            tx: currentBandwidth.sentBytes,
-            time: now,
-          };
-        }
+        const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload));
         setData((current) => ({
           ...current,
           loading: false,
           error: null,
-          devices: parseDevices(devices),
-          bandwidth: currentBandwidth,
-          speed: sample,
-          speedHistory: sample
-            ? [...current.speedHistory, sample].slice(-7)
-            : current.speedHistory,
+          devices,
+          source: stringField(asRecord(usagePayload) ?? {}, "source") || null,
+          connected: true,
         }));
         setLastUpdated(now);
         void getUsageMonitorState().then((monitor) => {
@@ -407,6 +479,7 @@ function Dashboard({
             ...current,
             loading: false,
             error: error instanceof Error ? error.message : "Unable to load network data",
+            connected: false,
           }));
         }
       }
@@ -425,9 +498,12 @@ function Dashboard({
     return () => { active = false; };
   }, []));
 
-  const totalBytes = data.bandwidth
-    ? data.bandwidth.receivedBytes + data.bandwidth.sentBytes
+  const measuredDevices = data.devices.filter((device) => device.bytesTotal !== null);
+  const totalBytes = measuredDevices.length
+    ? measuredDevices.reduce((total, device) => total + (device.bytesTotal ?? 0), 0)
     : null;
+  const liveKbps = measuredDevices.reduce((total, device) => total + (device.liveKbps ?? 0), 0);
+  const sampleHistory = aggregateDeviceSamples(data.devices).slice(-7);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "bottom", "left", "right"]}>
@@ -435,14 +511,20 @@ function Dashboard({
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
           <Stack.Screen options={{ headerShown: false }} />
-          <AppHeader liveStatus={data.error ? "Disconnected" : data.bandwidth ? "Connected - Main Network" : "SYNCING"} />
+          <AppHeader
+            liveStatus={data.error
+              ? "Disconnected"
+              : data.source === "uno-wifi"
+                ? "Connected - UNO-NetGuard"
+                : data.connected ? "Connected - Main Network" : "SYNCING"}
+          />
           {mode === "devices" ? (
             <>
               <Text style={styles.title}>Devices ({data.devices.length})</Text>
-              <Text style={styles.sectionCaption}>Live devices · tap a device to open its details.</Text>
+              <Text style={styles.sectionCaption}>Router-reported devices and per-device WAN usage · tap to open details.</Text>
               <View style={styles.card}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
-                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]} />
+                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)]} />
                 )) : <EmptyDevices loading={data.loading} />}
               </View>
               {data.error ? <ErrorCard title="Live data unavailable" message={data.error} /> : null}
@@ -459,18 +541,13 @@ function Dashboard({
                 <Text style={styles.usageValueLarge}>
                   {totalBytes === null ? data.loading ? "Loading…" : "No data" : formatBytes(totalBytes)}
                 </Text>
-                <Text style={styles.heroDetail}>Uno wlan0 cumulative total</Text>
+                <Text style={styles.heroDetail}>Sum of router-reported device WAN totals</Text>
                 <View style={styles.liveSpeedRow}>
                   <Text style={styles.liveSpeedLabel}>Live speed</Text>
-                  <Text style={[
-                    styles.speedValue,
-                    data.speed?.down === 0 && data.speed.up === 0 && styles.idleSpeed,
-                  ]}>
-                    {data.speed === null
-                      ? data.bandwidth ? "Measuring…" : "No data"
-                      : data.speed.down === 0 && data.speed.up === 0
-                        ? "Idle"
-                        : formatSpeed(data.speed.down + data.speed.up)}
+                  <Text style={[styles.speedValue, liveKbps === 0 && styles.idleSpeed]}>
+                    {measuredDevices.length === 0
+                      ? "No router data"
+                      : liveKbps === 0 ? "Idle" : `${(liveKbps / 8).toFixed(1)} KB/s`}
                   </Text>
                 </View>
                 <Text style={styles.autoRefreshLabel}>Auto refresh: {intervalSeconds}s</Text>
@@ -486,12 +563,12 @@ function Dashboard({
                     <Text style={styles.sectionTitle}>Live Graph Preview</Text>
                     <AppIcon name="arrow-forward" size={18} color={COLORS.secondary} />
                   </View>
-                  {data.speedHistory.length > 0 ? (
+                  {sampleHistory.length > 0 ? (
                     <NetworkLineGraph
-                      values={data.speedHistory.map((point) => point.down + point.up)}
-                      labels={data.speedHistory.map((point) => new Date(point.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}
+                      values={sampleHistory.map((point) => point.liveKbps / 8)}
+                      labels={sampleHistory.map((point) => new Date(point.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}
                     />
-                  ) : <Text style={styles.chartUnavailable}>No measured speed intervals yet.</Text>}
+                  ) : <Text style={styles.chartUnavailable}>No router speed samples available yet.</Text>}
                 </Pressable>
               </Link>
 
@@ -503,7 +580,7 @@ function Dashboard({
               </View>
               <View style={styles.card}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
-                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]} />
+                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)]} />
                 )) : <EmptyDevices loading={data.loading} />}
               </View>
 
@@ -525,6 +602,16 @@ function Dashboard({
                   </View>
                 )) : <Text style={styles.noAlerts}>No recent alerts recorded.</Text>}
               </View>
+              {data.devices.some((device) => device.warn) ? (
+                <View style={[styles.card, styles.routerWarningCard]}>
+                  <Text style={styles.deviceWarningTitle}>Per-device usage limit reached</Text>
+                  {data.devices.filter((device) => device.warn).map((device) => (
+                    <Text key={device.id} style={styles.deviceWarning}>
+                      {device.identity.name} · {device.ipAddress || "IP not reported"} · {formatBytes(device.dailyBytes)}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
             </>
           )}
         </View>
@@ -676,6 +763,11 @@ const styles = StyleSheet.create({
   deviceName: { color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
   deviceAddress: { marginTop: 4, color: palette.secondary, fontSize: 12 },
   deviceMac: { marginTop: 3, color: palette.muted, fontSize: 12 },
+  deviceDetail: { marginTop: 3, color: palette.secondary, fontSize: 12 },
+  deviceUsageStatus: { marginTop: 4, fontSize: 12, fontWeight: "800" },
+  deviceWarning: { marginTop: 4, color: COLORS.red, fontSize: 12, fontWeight: "800" },
+  deviceWarningTitle: { marginBottom: 8, color: COLORS.red, fontSize: 14, fontWeight: "800" },
+  routerWarningCard: { borderColor: "rgba(239,68,68,0.42)" },
   deviceType: { marginTop: 4, fontSize: 12, fontWeight: "700" },
   deviceSource: { marginTop: 3, color: palette.muted, fontSize: 12 },
   deviceStatusWrap: { flexDirection: "row", alignItems: "center", gap: 4 },

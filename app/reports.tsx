@@ -8,13 +8,11 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
-  parseBandwidth,
+  mergeDeviceLists,
   parseDevices,
-  type BandwidthInfo,
   type DeviceInfo,
 } from "./index";
-import { getUnoUsageHistory, recordUnoUsage, type UnoUsageEntry } from "./deviceUsageHistory";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph } from "./_components/design";
+import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "./_components/design";
 import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
@@ -22,15 +20,13 @@ type ReportItem = {
   id: number;
   time: number;
   devices: ReadonlyArray<DeviceInfo>;
-  bandwidth: BandwidthInfo;
+  source: string | null;
 };
 
 let localReports: ReadonlyArray<ReportItem> = [];
-let localUsageHistory: ReadonlyArray<UnoUsageEntry> = [];
 
 function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: number; intervalSeconds: number; deviceId?: string }) {
   const [reports, setReports] = useState<ReadonlyArray<ReportItem>>(localReports);
-  const [usageHistory, setUsageHistory] = useState<ReadonlyArray<UnoUsageEntry>>(localUsageHistory);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -58,22 +54,21 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
       setLoading(true);
       setError(null);
       try {
-        const [devicePayload, bandwidthPayload] = await Promise.all([
+        const [devicePayload, usagePayload] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (!controller.signal.aborted) {
           const time = Date.now();
-          const devices = parseDevices(devicePayload);
-          const bandwidth = parseBandwidth(bandwidthPayload);
-          if (bandwidth) recordUnoUsage(bandwidth, time);
-          localUsageHistory = getUnoUsageHistory();
-          setUsageHistory(localUsageHistory);
+          const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload));
+          const sourceValue = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
+            ? (usagePayload as Record<string, unknown>).source
+            : null;
           const sample: ReportItem = {
             id: time,
             time,
             devices,
-            bandwidth,
+            source: typeof sourceValue === "string" ? sourceValue : null,
           };
           setReports((current) => {
             localReports = [sample, ...current].slice(0, 20);
@@ -96,10 +91,12 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
   }, [refreshKey]);
   const latestReport = reports[0];
   const discoveredDevices = latestReport?.devices ?? [];
-  const visibleDevices = deviceId ? discoveredDevices.filter((device) => device.id === deviceId || device.ipAddress === deviceId) : discoveredDevices;
-  const latestTotal = latestReport?.bandwidth
-    ? latestReport.bandwidth.receivedBytes + latestReport.bandwidth.sentBytes
-    : null;
+  const normalizedDeviceId = deviceId?.toLowerCase();
+  const visibleDevices = deviceId
+    ? discoveredDevices.filter((device) =>
+      device.macAddress.toLowerCase() === normalizedDeviceId || device.ipAddress === deviceId
+    )
+    : discoveredDevices;
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
@@ -107,9 +104,9 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={error ? "Disconnected" : reports.length ? "Connected - Main Network" : "SYNCING"} />
+        <AppHeader liveStatus={error ? "Disconnected" : latestReport?.source === "uno-wifi" ? "Connected - UNO-NetGuard" : reports.length ? "Connected - Main Network" : "SYNCING"} />
         <View style={styles.titleRow}><AppIcon name="assessment" color={COLORS.gold} size={22} /><Text style={styles.title}>Reports</Text></View>
-        <Text style={styles.subtitle}>Recent real snapshots from Uno wlan0. Other discovered devices are not individually measured.</Text>
+        <Text style={styles.subtitle}>Per-device WAN reports from router samples, keyed by MAC address.</Text>
         <Text style={styles.subtitle}>Auto refresh: {intervalSeconds}s · Last updated: {lastUpdated === null ? "Waiting for data" : new Date(lastUpdated).toLocaleTimeString()}</Text>
 
         {error ? <ErrorCard title="Reports unavailable" message={error} /> : null}
@@ -118,65 +115,45 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
           <View style={styles.stateCard}>
             <ActivityIndicator color={palette.cyan} />
             <Text style={styles.stateTitle}>Loading network snapshot</Text>
-            <Text style={styles.stateText}>Reading discovered devices and Uno wlan0 counters.</Text>
+            <Text style={styles.stateText}>Reading router device telemetry.</Text>
             <LoadingSkeleton lines={3} />
           </View>
         ) : reports.length === 0 && !error ? (
           <View style={styles.stateCard}>
             <View style={styles.emptyIcon}><AppIcon name="assessment" size={23} color={COLORS.gold} /></View>
-            <Text style={styles.stateTitle}>No local samples yet</Text>
-            <Text style={styles.stateText}>A sample will appear when the gateway returns real device and bandwidth data.</Text>
+            <Text style={styles.stateTitle}>No router samples yet</Text>
+            <Text style={styles.stateText}>Per-device reports appear after the Uno-NetGuard monitor posts measured data.</Text>
           </View>
         ) : (
           <>
-            {!deviceId ? (
-              <View style={styles.combinedTotal}>
-                <Text style={styles.reportKicker}>COMBINED PREVIEW · UNO INTERFACE</Text>
-                <Text style={styles.combinedTotalText}>Total: {formatBytes(latestTotal)}</Text>
-                {usageHistory.filter((entry) => entry.intervalSpeedBytesPerSecond !== null).length > 0 ? (
-                  <NetworkLineGraph
-                    values={usageHistory.filter((entry) => entry.intervalSpeedBytesPerSecond !== null).slice(-7).map((entry) => entry.intervalSpeedBytesPerSecond ?? 0)}
-                    labels={usageHistory.filter((entry) => entry.intervalSpeedBytesPerSecond !== null).slice(-7).map((entry) => new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}
-                  />
-                ) : <Text style={styles.noDeviceUsage}>No real speed samples available yet.</Text>}
-              </View>
-            ) : null}
             <View style={styles.reportTop}>
               <Text style={styles.reportKicker}>{deviceId ? "INDIVIDUAL DEVICE REPORT" : "PER-DEVICE REPORTS"}</Text>
             </View>
             {visibleDevices.length > 0 ? visibleDevices.map((device) => {
-              const isUno = device.identity.category === "uno";
-              const deviceHistory = isUno
-                ? usageHistory.filter((entry) => entry.intervalBytes !== null).slice(-20).reverse()
-                : [];
               const identityColor = deviceCategoryColor(device.identity.category);
               return (
                 <View key={device.id} style={[styles.reportCard, { borderColor: identityColor.border }]}>
                   <DeviceRow
                     device={device}
-                    name={deviceNames[normalizeDeviceNameKey(device.macAddress)] || deviceNames[device.ipAddress]}
+                    name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
                   />
                   <View style={styles.deviceUsage}>
-                    {isUno ? (
-                      <>
-                        <Text style={styles.metricLabel}>UNO-ONLY TOTAL · NOT PER-DEVICE</Text>
-                        <Text style={styles.metricValue}>{formatBytes(latestTotal)}</Text>
-                        <Text style={styles.historyTitle}>Recent Uno wlan0 entries (latest 20, local memory)</Text>
-                        {deviceHistory.length > 0 ? deviceHistory.map((entry) => (
-                          <View key={entry.at} style={styles.historyRow}>
-                            <Text style={styles.historyTime}>{new Date(entry.at).toLocaleTimeString()}</Text>
-                            <Text style={styles.historyBytes}>
-                              {entry.intervalBytes === null ? "No interval" : `Interval ${formatBytes(entry.intervalBytes)}`}
-                            </Text>
-                            <Text style={styles.historyBytes}>
-                              Uno total {formatBytes(entry.receivedBytes + entry.sentBytes)}
-                            </Text>
-                          </View>
-                        )) : (
-                          <Text style={styles.noDeviceUsage}>No data for this device yet.</Text>
-                        )}
-                      </>
-                    ) : (
+                    <Text style={styles.metricLabel}>THIS DEVICE · WAN TOTAL</Text>
+                    <Text style={styles.metricValue}>{formatBytes(device.bytesTotal)}</Text>
+                    <Text style={styles.historyTitle}>Today: {formatBytes(device.dailyBytes)}</Text>
+                    <Text style={styles.historyTitle}>
+                      {device.warn ? "2 GB daily limit reached" : "Daily limit not reached"}
+                    </Text>
+                    <Text style={styles.historyTitle}>Recent samples for {device.macAddress || "this device"}</Text>
+                    {device.samples.length > 0 ? device.samples.slice(-20).reverse().map((entry) => (
+                      <View key={entry.at} style={styles.historyRow}>
+                        <Text style={styles.historyTime}>{new Date(entry.at).toLocaleString()}</Text>
+                        <Text style={styles.historyBytes}>WAN total {formatBytes(entry.bytesTotal)}</Text>
+                        <Text style={styles.historyBytes}>
+                          Today {formatBytes(entry.dailyBytes)} · Live {(entry.liveKbps / 8).toFixed(1)} KB/s
+                        </Text>
+                      </View>
+                    )) : (
                       <Text style={styles.noDeviceUsage}>No data for this device yet.</Text>
                     )}
                   </View>
@@ -184,8 +161,8 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
               );
             }) : (
               <View style={styles.stateCard}>
-                <Text style={styles.stateTitle}>{deviceId ? "This device has no individual usage telemetry" : "No real devices reported"}</Text>
-                <Text style={styles.stateText}>{deviceId ? "Only live discovery is available; network interface traffic is not attributed to this device." : "Per-device sections appear only for devices returned by the live discovery API."}</Text>
+                <Text style={styles.stateTitle}>{deviceId ? "This device has no router usage data" : "No router devices reported"}</Text>
+                <Text style={styles.stateText}>{deviceId ? "No per-device samples are available yet." : "Per-device reports appear only for devices returned by router telemetry."}</Text>
               </View>
             )}
           </>
