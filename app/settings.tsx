@@ -4,6 +4,7 @@ import { Link, Stack } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { permissionService } from "../src/mobile/services/permissionService";
 import { AppHeader, AppIcon, COLORS, ErrorCard } from "./_components/design";
+import { MonitorControl } from "./_components/monitor-control";
 import { parseDevices, fetchJson, type DeviceInfo } from "./index";
 import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName, REFRESH_INTERVALS } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
@@ -147,6 +148,11 @@ function SettingsView({
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
         <AppHeader liveStatus={settings.routerOnline ? "Connected - UNO-NetGuard" : loading ? "SYNCING" : "Disconnected"} />
+        <View style={styles.monitorControlIntro}>
+          <Text style={styles.monitorControlTitle}>Monitor Control</Text>
+          <Text style={styles.sectionCaption}>Monitor ko yahan se STOP / START karo</Text>
+        </View>
+        <MonitorControl />
         <View style={styles.titleRow}><AppIcon name="settings" color={COLORS.gold} size={22} /><Text style={styles.title}>Settings</Text></View>
         <Text style={styles.subtitle}>Auto refresh, device names, and app information.</Text>
 
@@ -319,6 +325,8 @@ const styles = StyleSheet.create({
   kicker: { color: COLORS.secondary, fontSize: 12, fontWeight: "800", letterSpacing: 1.2 },
   title: { marginTop: 0, color: palette.white, fontSize: 23, fontWeight: "800" },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 9, marginBottom: 6 },
+  monitorControlIntro: { marginTop: 12 },
+  monitorControlTitle: { color: palette.white, fontSize: 20, fontWeight: "800" },
   headerMark: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(99,102,241,0.2)", borderWidth: 1, borderColor: "rgba(129,140,248,0.3)" },
   headerMarkText: { color: palette.cyan, fontWeight: "800", fontSize: 17 },
   subtitle: { marginTop: 14, marginBottom: 18, color: palette.secondary, fontSize: 12 },

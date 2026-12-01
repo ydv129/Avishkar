@@ -94,7 +94,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
         <Stack.Screen options={{ headerShown: false }} />
         <AppHeader liveStatus={error ? "Disconnected" : latestReport?.source === "uno-wifi" ? "Connected - UNO-NetGuard" : reports.length ? "Connected - Main Network" : "SYNCING"} />
         <View style={styles.titleRow}><AppIcon name="assessment" color={COLORS.gold} size={22} /><Text style={styles.title}>Reports</Text></View>
-        <Text style={styles.subtitle}>Per-device WAN reports from router samples, keyed by MAC address.</Text>
+        <Text style={styles.subtitle}>Per-device WAN reports from monitor samples, keyed by MAC address.</Text>
         <Text style={styles.subtitle}>Auto refresh: {intervalSeconds}s · Last updated: {lastUpdated === null ? "Waiting for data" : new Date(lastUpdated).toLocaleTimeString()}</Text>
 
         {error ? <ErrorCard title="Reports unavailable" message={error} /> : null}
@@ -103,7 +103,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
           <View style={styles.stateCard}>
             <ActivityIndicator color={palette.cyan} />
             <Text style={styles.stateTitle}>Loading network snapshot</Text>
-            <Text style={styles.stateText}>Reading router device telemetry.</Text>
+            <Text style={styles.stateText}>Reading monitor device telemetry.</Text>
             <LoadingSkeleton lines={3} />
           </View>
         ) : reports.length === 0 && !error ? (
@@ -149,8 +149,8 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
               );
             }) : (
               <View style={styles.stateCard}>
-                <Text style={styles.stateTitle}>{deviceId ? "This device has no router usage data" : "No router devices reported"}</Text>
-                <Text style={styles.stateText}>{deviceId ? "No per-device samples are available yet." : "Per-device reports appear only for devices returned by router telemetry."}</Text>
+                <Text style={styles.stateTitle}>{deviceId ? "This device has no monitor usage data" : "No monitor devices reported"}</Text>
+                <Text style={styles.stateText}>{deviceId ? "No per-device samples are available yet." : "Per-device reports appear only for devices returned by monitor telemetry."}</Text>
               </View>
             )}
           </>
