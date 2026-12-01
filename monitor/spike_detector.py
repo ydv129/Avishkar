@@ -76,10 +76,10 @@ def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
 
 def _connected_frequency() -> str:
     result = _run("iw", "dev", WIFI_IFACE, "link")
-    match = re.search(r"^\s*freq:\s*(\d+)\s*$", result.stdout, re.MULTILINE)
+    match = re.search(r"^\s*freq:\s*(\d+(?:\.\d+)?)\s*$", result.stdout, re.MULTILINE)
     if match is None:
         raise RuntimeError(f"{WIFI_IFACE} must be connected to the home WiFi before capture")
-    return match.group(1)
+    return str(int(float(match.group(1))))
 
 
 def enter_monitor_mode() -> None:
