@@ -2,66 +2,67 @@ import { get, put } from "@vercel/blob";
 
 const CONTROL_PATH = "control.json";
 
-type MonitorStatus = "START" | "STOP";
-
-interface ControlRecord {
-  status: MonitorStatus;
-  updatedAt?: string;
-  observedStatus?: MonitorStatus | null;
-  observedAt?: string | null;
-}
-
-interface ApiRequest {
-  method?: string;
-  headers: Record<string, string | string[] | undefined>;
-  body?: unknown;
-}
-
-interface ApiResponse {
-  setHeader(name: string, value: string): void;
-  status(code: number): ApiResponse;
-  json(body: unknown): ApiResponse;
-  end(): ApiResponse;
-}
-
-function cors(res: ApiResponse): void {
+function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "x-api-key, Content-Type");
 }
 
-function blobStorageConfigured(): boolean {
+function blobStorageConfigured() {
   return Boolean(
     process.env.BLOB_READ_WRITE_TOKEN
     || (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
   );
 }
 
-function isStatus(value: unknown): value is MonitorStatus {
+function isStatus(value) {
   return value === "START" || value === "STOP";
 }
 
-function isControlRecord(value: unknown): value is ControlRecord {
+function isControlRecord(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return isStatus(record.status)
-    && (record.updatedAt === undefined || typeof record.updatedAt === "string")
-    && (record.observedStatus === undefined || record.observedStatus === null || isStatus(record.observedStatus))
-    && (record.observedAt === undefined || record.observedAt === null || typeof record.observedAt === "string");
+  return isStatus(value.status)
+    && (value.updatedAt === undefined || typeof value.updatedAt === "string")
+    && (value.observedStatus === undefined || value.observedStatus === null || isStatus(value.observedStatus))
+    && (value.observedAt === undefined || value.observedAt === null || typeof value.observedAt === "string");
 }
 
-async function readControl(): Promise<ControlRecord | null> {
-  const result = await get(CONTROL_PATH, { access: "private", useCache: false });
+async function readControl() {
+  let result;
+  try {
+    result = await get(CONTROL_PATH, { access: "private", useCache: false });
+  } catch (error) {
+    if (
+      typeof error === "object"
+      && error !== null
+      && (
+        error.name === "BlobNotFound"
+        || error.name === "BlobNotFoundError"
+        || error.code === "BLOB_NOT_FOUND"
+        || error.status === 404
+        || error.statusCode === 404
+      )
+    ) {
+      return null;
+    }
+    throw error;
+  }
   if (!result) return null;
   if (result.statusCode !== 200 || !result.stream) {
     throw new Error("Control data could not be read");
   }
-  const value: unknown = await new Response(result.stream).json();
+  let value;
+  try {
+    const text = await new Response(result.stream).text();
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new Error("Stored control data has an invalid format", { cause: error });
+  }
   if (!isControlRecord(value)) throw new Error("Stored control data has an invalid format");
   return value;
 }
 
-async function writeControl(control: ControlRecord): Promise<void> {
+async function writeControl(control) {
   await put(CONTROL_PATH, JSON.stringify(control), {
     access: "private",
     addRandomSuffix: false,
@@ -71,25 +72,25 @@ async function writeControl(control: ControlRecord): Promise<void> {
   });
 }
 
-function isAuthorized(req: ApiRequest): boolean {
+function isAuthorized(req) {
   return Boolean(
     process.env.NETGUARD_API_KEY
     && req.headers["x-api-key"] === process.env.NETGUARD_API_KEY,
   );
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse): Promise<ApiResponse> {
-  cors(res);
-  if (req.method === "OPTIONS") return res.status(200).end();
-  if (req.method !== "GET" && req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
-  }
-  if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
-  if (!blobStorageConfigured()) {
-    return res.status(503).json({ error: "Private Blob storage is not configured" });
-  }
-
+export default async function handler(req, res) {
   try {
+    cors(res);
+    if (req.method === "OPTIONS") return res.status(200).end();
+    if (req.method !== "GET" && req.method !== "POST") {
+      return res.status(405).json({ error: "Method not allowed" });
+    }
+    if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
+    if (!blobStorageConfigured()) {
+      return res.status(503).json({ error: "Private Blob storage is not configured" });
+    }
+
     const current = await readControl();
     if (req.method === "GET") {
       return res.status(200).json(current ?? { status: "START" });
@@ -98,7 +99,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     if (typeof req.body !== "object" || req.body === null || Array.isArray(req.body)) {
       return res.status(400).json({ error: "Invalid control request" });
     }
-    const body = req.body as Record<string, unknown>;
+    const body = req.body;
     if (!isStatus(body.status)) {
       return res.status(400).json({ error: "status must be START or STOP" });
     }
@@ -115,7 +116,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         return res.status(409).json({ error: "Observed status does not match requested status" });
       }
       const now = new Date().toISOString();
-      const acknowledged: ControlRecord = {
+      const acknowledged = {
         status: desired,
         updatedAt: current?.updatedAt ?? now,
         observedStatus: body.observedStatus,
@@ -125,7 +126,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return res.status(200).json(acknowledged);
     }
 
-    const saved: ControlRecord = {
+    const saved = {
       status: body.status,
       updatedAt: new Date().toISOString(),
       observedStatus: null,
