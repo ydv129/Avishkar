@@ -8,8 +8,6 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
-  mergeDeviceLists,
-  parseDevices,
   type DeviceInfo,
 } from "./index";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "./_components/design";
@@ -54,24 +52,14 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
       setLoading(true);
       setError(null);
       try {
-        const [devicePayload, usagePayload] = await Promise.all([
+        await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (!controller.signal.aborted) {
           const time = Date.now();
-          const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload));
-          const sourceValue = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
-            ? (usagePayload as Record<string, unknown>).source
-            : null;
-          const sample: ReportItem = {
-            id: time,
-            time,
-            devices,
-            source: typeof sourceValue === "string" ? sourceValue : null,
-          };
           setReports((current) => {
-            localReports = [sample, ...current].slice(0, 20);
+            localReports = [...current].slice(0, 20);
             return localReports;
           });
           setLastUpdated(time);
@@ -121,7 +109,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
         ) : reports.length === 0 && !error ? (
           <View style={styles.stateCard}>
             <View style={styles.emptyIcon}><AppIcon name="assessment" size={23} color={COLORS.gold} /></View>
-            <Text style={styles.stateTitle}>No router samples yet</Text>
+            <Text style={styles.stateTitle}>No reports yet</Text>
             <Text style={styles.stateText}>Per-device reports appear after the Uno-NetGuard monitor posts measured data.</Text>
           </View>
         ) : (
