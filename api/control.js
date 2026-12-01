@@ -38,9 +38,19 @@ async function readControl() {
       && (
         error.name === "BlobNotFound"
         || error.name === "BlobNotFoundError"
+        || error.code === "NOT_FOUND"
+        || error.code === "BlobNotFound"
+        || error.code === "BlobNotFoundError"
         || error.code === "BLOB_NOT_FOUND"
         || error.status === 404
         || error.statusCode === 404
+        || (
+          typeof error.message === "string"
+          && (
+            error.message.toLowerCase().includes("not found")
+            || error.message.toLowerCase().includes("no such")
+          )
+        )
       )
     ) {
       return null;
@@ -48,6 +58,7 @@ async function readControl() {
     throw error;
   }
   if (!result) return null;
+  if (result.statusCode === 404) return null;
   if (result.statusCode !== 200 || !result.stream) {
     throw new Error("Control data could not be read");
   }
