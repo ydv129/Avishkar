@@ -62,6 +62,10 @@ def _enqueue(payload: dict[str, Any]) -> None:
         )
 
 
+def queue_payload(payload: dict[str, Any]) -> None:
+    _enqueue(payload)
+
+
 def _flush_pending() -> bool:
     if not QUEUE_PATH.is_file():
         return True
@@ -79,6 +83,10 @@ def _flush_pending() -> bool:
                 print(f"[sync] queued payload retry failed: {error}", flush=True)
                 return False
             connection.execute("DELETE FROM pending_payloads WHERE id = ?", (row[0],))
+
+
+def flush_pending() -> bool:
+    return _flush_pending()
 
 
 def deliver_payload(payload: dict[str, Any]) -> bool:

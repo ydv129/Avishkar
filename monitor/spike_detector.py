@@ -8,7 +8,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from http.client import HTTPException
-from typing import Any
+from typing import Any, Callable
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -17,6 +17,10 @@ ROUTINE_WINDOW_S = 300
 BUCKET_S = 5
 SPIKE_LIMIT_BYTES = 10 * 1024 * 1024
 COOLDOWN_S = 60
+MONITOR_WINDOW_S = 60
+MANAGED_WINDOW_S = 20
+CONTROL_POLL_INTERVAL_S = 5
+WIFI_CONNECT_ATTEMPTS = 3
 WIFI_IFACE = "wlan0"
 API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
 API_KEY = os.environ.get("NETGUARD_API_KEY", "")
@@ -106,12 +110,7 @@ def enter_monitor_mode() -> None:
 
 
 def leave_monitor_mode() -> None:
-    _run("ip", "link", "set", WIFI_IFACE, "down")
-    _run("iw", "dev", WIFI_IFACE, "set", "type", "managed")
-    _run("ip", "link", "set", WIFI_IFACE, "up")
-    _run("nmcli", "device", "set", WIFI_IFACE, "managed", "yes")
-    _run("nmcli", "device", "connect", WIFI_IFACE)
-    time.sleep(3)
+    _ensure_managed_wifi()
 
 
 def _control_url() -> str:
@@ -136,7 +135,7 @@ def _control_request(method: str, body: dict[str, str | None] | None = None) -> 
     return payload
 
 
-def _get_control_status() -> tuple[str, str | None]:
+def _get_control_status() -> tuple[str | None, str | None]:
     try:
         payload = _control_request("GET")
         status = payload.get("status")
@@ -147,8 +146,8 @@ def _get_control_status() -> tuple[str, str | None]:
             observed_status = None
         return status, observed_status
     except (HTTPException, OSError, TimeoutError, URLError, ValueError, json.JSONDecodeError):
-        print("[monitor] control check failed, continuing as START", flush=True)
-        return "START", None
+        print("[monitor] control check failed; remaining in managed mode", flush=True)
+        return None, None
 
 
 def _acknowledge_control(status: str) -> None:
@@ -166,11 +165,18 @@ def _clear_control_acknowledgement(status: str) -> None:
 
 
 def _ensure_managed_wifi() -> None:
+    _run("ip", "link", "set", WIFI_IFACE, "down")
+    _run("iw", "dev", WIFI_IFACE, "set", "type", "managed")
+    _run("ip", "link", "set", WIFI_IFACE, "up")
     _run("nmcli", "device", "set", WIFI_IFACE, "managed", "yes")
-    state = _run("nmcli", "-t", "-f", "GENERAL.STATE", "device", "show", WIFI_IFACE).stdout.strip()
-    state = state.rsplit(":", 1)[-1].strip()
-    if not re.match(r"^100(?:\s|$)", state):
-        _run("nmcli", "device", "connect", WIFI_IFACE)
+    for attempt in range(WIFI_CONNECT_ATTEMPTS):
+        try:
+            _run("nmcli", "dev", "connect", WIFI_IFACE)
+            return
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            if attempt == WIFI_CONNECT_ATTEMPTS - 1:
+                raise
+            time.sleep(2)
 
 
 def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> bool:
@@ -196,16 +202,17 @@ def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> b
     return state.add(mac.lower(), len(packet), direction, time.monotonic())
 
 
-def capture_window() -> dict[str, Any]:
+def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
     from scapy.all import Dot11, sniff
 
     enter_monitor_mode()
     state = CaptureState()
     started = time.monotonic()
     event_type = "routine_report"
+    payload: dict[str, Any]
     try:
-        while time.monotonic() - started < ROUTINE_WINDOW_S:
-            timeout = min(1.0, ROUTINE_WINDOW_S - (time.monotonic() - started))
+        while time.monotonic() - started < MONITOR_WINDOW_S:
+            timeout = min(1.0, MONITOR_WINDOW_S - (time.monotonic() - started))
             packets_seen_spike = False
 
             def stop_on_spike(packet: Any) -> bool:
@@ -223,36 +230,66 @@ def capture_window() -> dict[str, Any]:
                 event_type = "spike_alert"
                 break
     finally:
-        leave_monitor_mode()
-    return state.report(event_type)
+        try:
+            payload = state.report(event_type)
+            save_payload(payload)
+        finally:
+            leave_monitor_mode()
+    return payload
+
+
+def _handle_control_status(status: str | None, observed_status: str | None) -> None:
+    if status == "STOP" and observed_status != "STOP":
+        _acknowledge_control("STOP")
+    elif status == "START" and observed_status == "STOP":
+        _clear_control_acknowledgement("STOP")
+
+
+def _managed_window(duration: int, flush_pending: Callable[[], bool]) -> bool:
+    delivered = flush_pending()
+    deadline = time.monotonic() + duration
+    while True:
+        status, observed_status = _get_control_status()
+        _handle_control_status(status, observed_status)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return delivered
+        time.sleep(min(CONTROL_POLL_INTERVAL_S, remaining))
 
 
 def main() -> None:
-    from sync import deliver_payload
+    from sync import flush_pending, queue_payload
+
+    while True:
+        try:
+            _ensure_managed_wifi()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"[monitor] unable to enter managed Wi-Fi: {error}", flush=True)
+            time.sleep(CONTROL_POLL_INTERVAL_S)
+            continue
+        break
 
     while True:
         status, observed_status = _get_control_status()
+        _handle_control_status(status, observed_status)
         if status == "STOP":
-            try:
-                _ensure_managed_wifi()
-                if observed_status != "STOP":
-                    _acknowledge_control("STOP")
-                print("[monitor] STOPPED via App - staying in managed mode", flush=True)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                _clear_control_acknowledgement("STOP")
-                print(f"[monitor] unable to confirm managed Wi-Fi: {error}", flush=True)
-            time.sleep(10)
+            print("[monitor] STOPPED via App - staying in managed mode", flush=True)
+            _managed_window(MANAGED_WINDOW_S, flush_pending)
+            continue
+        if status != "START":
+            time.sleep(CONTROL_POLL_INTERVAL_S)
             continue
 
-        payload = capture_window()
+        flush_pending()
+        payload = capture_window(queue_payload)
         print(
             f"[monitor] captured {len(payload['devices'])} MAC counters "
             f"({payload['event_type']})",
             flush=True,
         )
-        delivered = deliver_payload(payload)
+        delivered = _managed_window(MANAGED_WINDOW_S, flush_pending)
         if delivered and payload["event_type"] == "spike_alert":
-            time.sleep(COOLDOWN_S)
+            _managed_window(COOLDOWN_S, flush_pending)
 
 
 if __name__ == "__main__":

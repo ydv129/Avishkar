@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { COLORS } from "./design";
 
 type RequestedStatus = "START" | "STOP";
-type ControlPhase = "CHECKING" | "RUNNING" | "STOPPING" | "STOPPED" | "STARTING";
+type ControlPhase = "CHECKING" | "RUNNING" | "STOPPING" | "WAITING" | "STOPPED" | "STARTING";
 
 interface ControlResponse {
   status: RequestedStatus;
@@ -118,23 +118,23 @@ export function MonitorControl() {
   const [phase, setPhase] = useState<ControlPhase>("CHECKING");
   const [error, setError] = useState<string | null>(null);
   const [cycleStartedAt, setCycleStartedAt] = useState<number | null>(null);
-  const [countdown, setCountdown] = useState(30);
-  const [retryMessage, setRetryMessage] = useState(false);
+  const [stopElapsedSeconds, setStopElapsedSeconds] = useState(0);
   const acknowledgedAtRef = useRef<string | null>(null);
   const acknowledgedSignatureRef = useRef<string | null>(null);
   const stableSinceRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (phase !== "STOPPING" || cycleStartedAt === null) return;
+    if (!["STOPPING", "WAITING"].includes(phase) || cycleStartedAt === null) return;
     const timer = setInterval(() => {
       const elapsed = Math.floor((Date.now() - cycleStartedAt) / 1000);
-      setCountdown(Math.max(0, 30 - elapsed));
+      setStopElapsedSeconds(elapsed);
+      if (elapsed >= 30 && phase === "STOPPING") setPhase("WAITING");
     }, 1000);
     return () => clearInterval(timer);
   }, [cycleStartedAt, phase]);
 
   useEffect(() => {
-    if (!["CHECKING", "STOPPING", "STARTING"].includes(phase)) return;
+    if (!["CHECKING", "STOPPING", "WAITING", "STARTING"].includes(phase)) return;
     let active = true;
     let busy = false;
 
@@ -151,7 +151,8 @@ export function MonitorControl() {
             setPhase("RUNNING");
           } else {
             setCycleStartedAt(Date.now());
-            setPhase("STOPPING");
+            setStopElapsedSeconds(0);
+            setPhase(control.observedStatus === "STOP" ? "WAITING" : "STOPPING");
           }
           return;
         }
@@ -161,13 +162,13 @@ export function MonitorControl() {
           return;
         }
 
-        const currentSignature = usageSignature(await requestControlApi("/api/usage", "GET"));
-        if (!active) return;
         if (
           control.status === "STOP"
           && control.observedStatus === "STOP"
           && control.observedAt
         ) {
+          const currentSignature = usageSignature(await requestControlApi("/api/usage", "GET"));
+          if (!active) return;
           if (acknowledgedAtRef.current !== control.observedAt) {
             acknowledgedAtRef.current = control.observedAt;
             acknowledgedSignatureRef.current = currentSignature;
@@ -188,19 +189,11 @@ export function MonitorControl() {
           acknowledgedSignatureRef.current = null;
           stableSinceRef.current = null;
         }
-
-        if (
-          control.status === "STOP"
-          && control.observedStatus !== "STOP"
-          && cycleStartedAt !== null
-          && Date.now() - cycleStartedAt >= 35_000
-        ) {
-          setCycleStartedAt(Date.now());
-          setCountdown(30);
-          setRetryMessage(true);
-        }
       } catch (caught) {
-        if (active) setError(controlErrorText(caught));
+        if (active) {
+          if (phase === "STOPPING" || phase === "WAITING") setError(null);
+          else setError(controlErrorText(caught));
+        }
       } finally {
         busy = false;
       }
@@ -216,7 +209,6 @@ export function MonitorControl() {
 
   const changeStatus = async (status: RequestedStatus): Promise<void> => {
     setError(null);
-    setRetryMessage(false);
     try {
       const saved = parseControlResponse(
         await requestControlApi("/api/control", "POST", { status }),
@@ -226,7 +218,7 @@ export function MonitorControl() {
         acknowledgedSignatureRef.current = null;
         stableSinceRef.current = null;
         setCycleStartedAt(Date.now());
-        setCountdown(30);
+        setStopElapsedSeconds(0);
         setPhase("STOPPING");
       } else {
         setPhase(saved.status === "START" ? "STARTING" : "RUNNING");
@@ -236,27 +228,31 @@ export function MonitorControl() {
     }
   };
 
-  const disabled = phase === "CHECKING" || phase === "STOPPING" || phase === "STARTING";
+  const disabled = phase === "CHECKING" || phase === "STOPPING" || phase === "WAITING" || phase === "STARTING";
   const buttonText = phase === "RUNNING"
     ? "STOP - Monitor chal raha hai"
     : phase === "STOPPED"
       ? "START - Monitor band hai, SSH kar sakte ho"
       : phase === "STOPPING"
-        ? `Stopping... ${countdown}s left`
-        : phase === "STARTING"
-          ? "Starting monitor..."
-          : "Checking monitor status...";
+        ? `Stopping... ${Math.max(0, 30 - stopElapsedSeconds)}s left`
+        : phase === "WAITING"
+          ? "Waiting for Uno..."
+          : phase === "STARTING"
+            ? "Starting monitor..."
+            : "Checking monitor status...";
   const subText = phase === "RUNNING"
     ? "SSH band hai, monitor chal raha hai"
     : phase === "STOPPED"
       ? "STOP ho gaya - Ab SSH kar sakte ho"
       : phase === "STOPPING"
-        ? retryMessage
-          ? "Uno abhi monitor me hai, 30 sec aur wait karo"
-          : "Waiting for Uno to return to managed Wi-Fi"
-        : phase === "STARTING"
-          ? "Waiting for monitor control"
-          : "Checking Vercel control status";
+        ? "Stopping monitor... Uno will check in next 1 min window"
+        : phase === "WAITING"
+          ? stopElapsedSeconds >= 90 && acknowledgedAtRef.current === null
+            ? "Uno is in monitor mode, it will stop in next 1 min window. Keep hotspot ON."
+            : "Waiting for Uno to reconnect - Uno checks control every 1 min"
+          : phase === "STARTING"
+            ? "Waiting for monitor control"
+            : "Checking Vercel control status";
 
   return (
     <View style={styles.monitorControlCard}>

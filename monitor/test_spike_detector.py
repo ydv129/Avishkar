@@ -1,6 +1,17 @@
+import sys
+import types
 import unittest
+from unittest.mock import patch
+from urllib.error import URLError
 
-from spike_detector import CaptureState
+from spike_detector import (
+    MANAGED_WINDOW_S,
+    MONITOR_WINDOW_S,
+    CaptureState,
+    _ensure_managed_wifi,
+    _get_control_status,
+    capture_window,
+)
 
 
 class CaptureStateTests(unittest.TestCase):
@@ -59,6 +70,56 @@ class CaptureStateTests(unittest.TestCase):
     def test_rejects_bad_packet_direction(self) -> None:
         with self.assertRaises(ValueError):
             CaptureState().add("02:00:00:00:00:01", 1, "unknown", 1.0)
+
+
+class ControlStatusTests(unittest.TestCase):
+    @patch("spike_detector._control_request", side_effect=URLError("offline"))
+    def test_control_failure_does_not_default_to_start(self, _request: object) -> None:
+        self.assertEqual(_get_control_status(), (None, None))
+
+
+class RuntimeWindowTests(unittest.TestCase):
+    def test_monitor_window_saves_payload_before_reconnecting(self) -> None:
+        scapy_module = types.ModuleType("scapy")
+        scapy_all = types.ModuleType("scapy.all")
+        scapy_all.Dot11 = type("Dot11", (), {})
+        scapy_all.sniff = lambda **_kwargs: None
+        scapy_module.all = scapy_all
+        order: list[str] = []
+
+        with (
+            patch.dict(sys.modules, {"scapy": scapy_module, "scapy.all": scapy_all}),
+            patch("spike_detector.enter_monitor_mode"),
+            patch("spike_detector.leave_monitor_mode", side_effect=lambda: order.append("managed")),
+            patch("spike_detector._record_packet", return_value=False),
+            patch("spike_detector.time.monotonic", side_effect=(0.0, 0.0, 0.0, 60.0)),
+        ):
+            payload = capture_window(lambda value: order.append(f"saved:{value['event_id']}"))
+
+        self.assertEqual(MONITOR_WINDOW_S, 60)
+        self.assertEqual(MANAGED_WINDOW_S, 20)
+        self.assertEqual(order, [f"saved:{payload['event_id']}", "managed"])
+
+    @patch("spike_detector.time.sleep")
+    @patch("spike_detector._run")
+    def test_managed_wifi_retries_connection_three_times(self, run: object, _sleep: object) -> None:
+        run.side_effect = [
+            None,
+            None,
+            None,
+            None,
+            RuntimeError("hotspot not found"),
+            RuntimeError("hotspot not found"),
+            None,
+        ]
+
+        _ensure_managed_wifi()
+
+        connect_calls = [
+            call for call in run.call_args_list
+            if call.args == ("nmcli", "dev", "connect", "wlan0")
+        ]
+        self.assertEqual(len(connect_calls), 3)
 
 
 if __name__ == "__main__":
