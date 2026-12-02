@@ -4,9 +4,11 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import uuid
 from collections import defaultdict, deque
+from dataclasses import asdict
 from http.client import HTTPException
 from typing import Any, Callable
 from urllib.error import URLError
@@ -20,11 +22,14 @@ COOLDOWN_S = 60
 MONITOR_WINDOW_S = 60
 MANAGED_WINDOW_S = 20
 CONTROL_POLL_INTERVAL_S = 5
+SHARED_SCAN_INTERVAL_S = 30
 WIFI_CONNECT_ATTEMPTS = 3
 WIFI_IFACE = "wlan0"
 API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
-API_KEY = os.environ.get("NETGUARD_API_KEY", "")
+API_KEY = os.environ.get("NETGUARD_API_KEY") or os.environ.get("EXPO_PUBLIC_NETGUARD_API_KEY", "")
 MAC_PATTERN = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
+SHARED_SCAN_LOCK = threading.Lock()
+SHARED_LAST_SCAN_AT: float | None = None
 
 
 class CaptureState:
@@ -257,6 +262,68 @@ def _managed_window(duration: int, flush_pending: Callable[[], bool]) -> bool:
         time.sleep(min(CONTROL_POLL_INTERVAL_S, remaining))
 
 
+def _scan_shared_devices() -> None:
+    from device_tracker import discover_devices
+    from sync import queue_payload
+
+    result = discover_devices()
+    print(
+        f"[monitor] shared-mode ARP discovery: {json.dumps(asdict(result), sort_keys=True)}",
+        flush=True,
+    )
+    devices = {
+        device.mac_address.lower(): {
+            "mac": device.mac_address.lower(),
+            "bytes": 0,
+            "received_bytes": 0,
+            "transmitted_bytes": 0,
+            "ip_address": device.ip_address,
+            "reachable": device.reachable,
+        }
+        for device in result.devices
+        if MAC_PATTERN.fullmatch(device.mac_address.lower())
+    }
+    if not devices:
+        return
+    payload = {
+        "event_id": str(uuid.uuid4()),
+        "event_type": "device_discovery",
+        "devices": sorted(devices.values(), key=lambda device: device["mac"]),
+    }
+    queue_payload(payload)
+    print(f"[monitor] shared-mode inventory queued: {len(devices)} devices", flush=True)
+
+
+def _start_shared_device_scan() -> None:
+    global SHARED_LAST_SCAN_AT
+    now = time.monotonic()
+    if SHARED_LAST_SCAN_AT is not None and now - SHARED_LAST_SCAN_AT < SHARED_SCAN_INTERVAL_S:
+        return
+    if not SHARED_SCAN_LOCK.acquire(blocking=False):
+        return
+    SHARED_LAST_SCAN_AT = now
+
+    def scan() -> None:
+        try:
+            _scan_shared_devices()
+        except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            print(f"[monitor] shared-mode ARP discovery failed: {error}", flush=True)
+        finally:
+            SHARED_SCAN_LOCK.release()
+
+    worker = threading.Thread(target=scan, name="shared-device-discovery", daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        SHARED_SCAN_LOCK.release()
+        raise
+
+
+def _wait_for_shared_device_scan() -> None:
+    SHARED_SCAN_LOCK.acquire()
+    SHARED_SCAN_LOCK.release()
+
+
 def main() -> None:
     from sync import flush_pending, queue_payload
 
@@ -274,12 +341,15 @@ def main() -> None:
         _handle_control_status(status, observed_status)
         if status == "STOP":
             print("[monitor] STOPPED via App - staying in managed mode", flush=True)
+            _start_shared_device_scan()
             _managed_window(MANAGED_WINDOW_S, flush_pending)
+            flush_pending()
             continue
         if status != "START":
             time.sleep(CONTROL_POLL_INTERVAL_S)
             continue
 
+        _wait_for_shared_device_scan()
         flush_pending()
         payload = capture_window(queue_payload)
         print(

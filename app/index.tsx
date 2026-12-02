@@ -272,6 +272,8 @@ export const mergeDeviceLists = (
       devices.set(key, previous ? {
         ...previous,
         ...device,
+        ipAddress: device.ipAddress || previous.ipAddress,
+        reachable: device.reachable ?? previous.reachable,
         hostname: device.hostname || previous.hostname,
         bytesTotal: device.bytesTotal ?? previous.bytesTotal,
         dailyBytes: device.dailyBytes ?? previous.dailyBytes,

@@ -1,7 +1,9 @@
 import sys
+import threading
 import types
 import unittest
-from unittest.mock import patch
+from dataclasses import dataclass
+from unittest.mock import Mock, patch
 from urllib.error import URLError
 
 from spike_detector import (
@@ -10,6 +12,9 @@ from spike_detector import (
     CaptureState,
     _ensure_managed_wifi,
     _get_control_status,
+    _scan_shared_devices,
+    _start_shared_device_scan,
+    _wait_for_shared_device_scan,
     capture_window,
 )
 
@@ -76,6 +81,76 @@ class ControlStatusTests(unittest.TestCase):
     @patch("spike_detector._control_request", side_effect=URLError("offline"))
     def test_control_failure_does_not_default_to_start(self, _request: object) -> None:
         self.assertEqual(_get_control_status(), (None, None))
+
+
+class SharedModeDiscoveryTests(unittest.TestCase):
+    def test_scans_real_devices_and_logs_the_discovery_result(self) -> None:
+        @dataclass(frozen=True)
+        class FakeDevice:
+            ip_address: str
+            mac_address: str
+            interface: str
+            reachable: bool
+
+        @dataclass(frozen=True)
+        class FakeResult:
+            devices: tuple[FakeDevice, ...]
+            message: str | None
+
+        device_tracker = types.ModuleType("device_tracker")
+        sync_module = types.ModuleType("sync")
+        sync_module.queue_payload = Mock()
+        device_tracker.discover_devices = lambda: FakeResult(
+            devices=(
+                FakeDevice(
+                    ip_address="192.168.1.20",
+                    mac_address="02:00:00:00:00:01",
+                    interface="wlan0",
+                    reachable=True,
+                ),
+            ),
+            message=None,
+        )
+
+        with (
+            patch.dict(sys.modules, {"device_tracker": device_tracker, "sync": sync_module}),
+            patch("builtins.print") as print_result,
+        ):
+            _scan_shared_devices()
+
+        logged = "\n".join(str(call.args[0]) for call in print_result.call_args_list)
+        self.assertIn("shared-mode ARP discovery", logged)
+        self.assertIn("192.168.1.20", logged)
+        self.assertIn("02:00:00:00:00:01", logged)
+        sync_module.queue_payload.assert_called_once()
+        payload = sync_module.queue_payload.call_args.args[0]
+        self.assertEqual(payload["event_type"], "device_discovery")
+        self.assertEqual(payload["devices"][0]["bytes"], 0)
+        self.assertEqual(payload["devices"][0]["received_bytes"], 0)
+        self.assertEqual(payload["devices"][0]["transmitted_bytes"], 0)
+        self.assertEqual(payload["devices"][0]["ip_address"], "192.168.1.20")
+        self.assertTrue(payload["devices"][0]["reachable"])
+
+    def test_shared_scan_runs_in_background_and_can_be_waited_on(self) -> None:
+        finished = threading.Event()
+        with patch("spike_detector._scan_shared_devices", side_effect=finished.set):
+            _start_shared_device_scan()
+            self.assertTrue(finished.wait(timeout=1))
+            _wait_for_shared_device_scan()
+
+    def test_shared_scan_is_rate_limited_to_30_seconds(self) -> None:
+        with (
+            patch("spike_detector.SHARED_LAST_SCAN_AT", None),
+            patch("spike_detector.time.monotonic", side_effect=(100.0, 129.0, 130.0)),
+            patch("spike_detector._scan_shared_devices") as scan,
+        ):
+            _start_shared_device_scan()
+            _wait_for_shared_device_scan()
+            _start_shared_device_scan()
+            _start_shared_device_scan()
+            _wait_for_shared_device_scan()
+
+        self.assertEqual(scan.call_count, 2)
 
 
 class RuntimeWindowTests(unittest.TestCase):

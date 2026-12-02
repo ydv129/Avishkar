@@ -9,7 +9,10 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-STATS_ENDPOINT = os.environ.get("NETGUARD_STATS_ENDPOINT", "")
+API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
+STATS_ENDPOINT = os.environ.get("NETGUARD_STATS_ENDPOINT") or (
+    f"{API_BASE_URL}/api/wifi-stats" if API_BASE_URL else ""
+)
 INGEST_API_KEY = os.environ.get("NETGUARD_INGEST_API_KEY", "")
 QUEUE_PATH = Path(os.environ.get("DATABASE_PATH", "/data/queue.db"))
 

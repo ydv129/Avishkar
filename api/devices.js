@@ -1,6 +1,7 @@
 import { get } from "@vercel/blob";
 
 const USAGE_SUMMARY_PATH = "netguard/usage-summary.json";
+const DEVICE_ONLINE_WINDOW_MS = 3 * 60 * 1000;
 
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -39,14 +40,27 @@ export default async function handler(req, res) {
     if (typeof summary !== "object" || summary === null || !Array.isArray(summary.devices)) {
       return res.status(502).json({ error: "Stored Wi-Fi device data is invalid" });
     }
+    const now = Date.now();
     return res.status(200).json({
-      devices: summary.devices.map((device) => ({
-        id: device.mac,
-        mac: device.mac,
-        mac_address: device.mac,
-        name: device.name,
-        hostname: device.name,
-      })),
+      devices: summary.devices.map((device) => {
+        const lastSeen = typeof device.last_seen === "string" ? device.last_seen : null;
+        const lastSeenAt = lastSeen === null ? Number.NaN : Date.parse(lastSeen);
+        const age = now - lastSeenAt;
+        const recentlySeen = Number.isFinite(age) && age >= -30_000 && age <= DEVICE_ONLINE_WINDOW_MS;
+        return {
+          id: device.mac,
+          mac: device.mac,
+          mac_address: device.mac,
+          name: device.name,
+          hostname: device.name,
+          ip_address: typeof device.ip_address === "string" ? device.ip_address : "",
+          reachable: typeof device.reachable === "boolean"
+            ? device.reachable && recentlySeen
+            : null,
+          first_seen: typeof device.first_seen === "string" ? device.first_seen : null,
+          last_seen: lastSeen,
+        };
+      }),
     });
   } catch (error) {
     console.error("[devices] Wi-Fi device request failed", error);

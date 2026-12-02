@@ -44,6 +44,10 @@ Create `.env` in the repository root for the app's API connection:
 ```dotenv
 EXPO_PUBLIC_API_BASE_URL=https://avishkarsms.vercel.app
 EXPO_PUBLIC_NETGUARD_API_KEY=<your-client-api-key>
+NETGUARD_INGEST_API_KEY=<separate-router-ingestion-key>
+# NETGUARD_API_KEY is optional; the monitor defaults to EXPO_PUBLIC_NETGUARD_API_KEY
+# Optional override; defaults to <EXPO_PUBLIC_API_BASE_URL>/api/wifi-stats
+# NETGUARD_STATS_ENDPOINT=https://avishkarsms.vercel.app/api/wifi-stats
 ```
 
 Replace the placeholder locally; do not commit a real key. `EXPO_PUBLIC_` variables are bundled into the app and are not confidential.
@@ -60,7 +64,7 @@ NETGUARD_INGEST_API_KEY=<separate-router-ingestion-key>
 BLOB_READ_WRITE_TOKEN=<private-vercel-blob-store-token>
 ```
 
-`EXPO_PUBLIC_NETGUARD_API_KEY` in the app must match `NETGUARD_API_KEY`. The Uno monitor's `VERCEL_API_KEY` must match `NETGUARD_INGEST_API_KEY`; keep those two keys separate. Do not put either server-side key or the Blob token in the mobile app. The Vercel Blob store must be created and attached to the project before telemetry can be persisted.
+`EXPO_PUBLIC_NETGUARD_API_KEY` in the app must match `NETGUARD_API_KEY`. The Uno monitor's `NETGUARD_INGEST_API_KEY` must match the separate ingestion key configured in Vercel; keep it separate from the app key. Do not put either server-side key or the Blob token in the mobile app. The Vercel Blob store must be created and attached to the project before telemetry can be persisted.
 
 To deploy manually from this repository, first authenticate and link it to the correct Vercel project, then deploy production:
 
@@ -83,7 +87,7 @@ Verify with an authenticated `GET` request to `https://avishkarsms.vercel.app/ap
 
 ## Configure and run Mode 1 on Uno Q
 
-The Uno Q needs Docker Engine, the Docker Compose plugin, and Wi-Fi hardware that supports AP mode. The Wi-Fi AP interface and a separate WAN interface must both be available; set `WAN_IFACE` to the actual internet-facing interface. Review `.env.example` and add the required values to a private root `.env`; do not commit it. The same `API_SECRET` (at least 32 characters) is used only for the router-to-monitor HMAC link. Set `VERCEL_URL` to the deployed `/api/usage` URL and `VERCEL_API_KEY` to the ingestion key configured in Vercel. `WIFI_PASSWORD` must be 8–63 letters, digits, underscores, or hyphens. Optional Telegram variables enable alert delivery.
+The Uno Q needs Docker Engine, the Docker Compose plugin, and Wi-Fi hardware that supports AP mode. The Wi-Fi AP interface and a separate WAN interface must both be available; set `WAN_IFACE` to the actual internet-facing interface. Add the required values to a private root `.env`; do not commit it. Set `NETGUARD_INGEST_API_KEY` to the separate ingestion key configured in Vercel. `NETGUARD_STATS_ENDPOINT` is optional and defaults to `<EXPO_PUBLIC_API_BASE_URL>/api/wifi-stats`. The same `API_SECRET` (at least 32 characters) is used only for the router-to-monitor HMAC link. `WIFI_PASSWORD` must be 8–63 letters, digits, underscores, or hyphens. Optional Telegram variables enable alert delivery.
 
 Clone the repository once:
 
@@ -98,6 +102,8 @@ On the Uno Q, start both services from the repository root:
 docker compose up -d --build
 docker compose logs -f router monitor
 ```
+
+When the app's STOP control keeps Wi-Fi in managed/shared mode, the monitor performs local ARP/ping discovery in the background and uploads the latest device presence to Vercel. View scan and upload status with `docker compose logs -f monitor`. Device traffic counters remain a separate measurement and are not inferred from discovery.
 
 The router creates `UNO-NetGuard`, serves DHCP, and NATs client WAN traffic. It binds its telemetry API to loopback; the monitor polls it locally and uploads device samples over HTTPS. Check service health and the local router endpoint on the Uno Q:
 

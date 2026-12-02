@@ -1,5 +1,6 @@
 import { get, put } from "@vercel/blob";
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { sendPushNotification } from "../src/cloud/push";
 const USAGE_SUMMARY_PATH = "netguard/usage-summary.json";
 const ALERTS_LOG_PATH = "netguard/alerts-log.json";
@@ -40,7 +41,12 @@ function isUsageDevice(value) {
         && safeBytes(device.daily_transmitted_bytes)
         && typeof device.daily_date === "string"
         && typeof device.alerted === "boolean"
-        && typeof device.updated_at === "string";
+        && typeof device.updated_at === "string"
+        && (device.ip_address === undefined
+            || (typeof device.ip_address === "string" && isIP(device.ip_address) === 4))
+        && (device.reachable === undefined || typeof device.reachable === "boolean")
+        && (device.first_seen === undefined || typeof device.first_seen === "string")
+        && (device.last_seen === undefined || typeof device.last_seen === "string");
 }
 const isSummary = (value) => {
     if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -86,6 +92,13 @@ function parseDevice(value) {
     if (candidate.name !== undefined && typeof candidate.name !== "string") {
         throw new Error("Invalid device name");
     }
+    if (candidate.ip_address !== undefined
+        && (typeof candidate.ip_address !== "string" || isIP(candidate.ip_address) !== 4)) {
+        throw new Error("Invalid device IP address");
+    }
+    if (candidate.reachable !== undefined && typeof candidate.reachable !== "boolean") {
+        throw new Error("Invalid device reachability");
+    }
     return {
         mac,
         bytes,
@@ -94,6 +107,8 @@ function parseDevice(value) {
         ...(typeof candidate.name === "string" && candidate.name.trim()
             ? { name: candidate.name.trim().slice(0, 128) }
             : {}),
+        ...(candidate.ip_address === undefined ? {} : { ip_address: candidate.ip_address }),
+        ...(candidate.reachable === undefined ? {} : { reachable: candidate.reachable }),
     };
 }
 function parsePayload(body) {
@@ -106,7 +121,9 @@ function parsePayload(body) {
     if (typeof eventId !== "string" || eventId.length === 0 || eventId.length > 128) {
         throw new Error("Invalid event ID");
     }
-    if (eventType !== "routine_report" && eventType !== "spike_alert") {
+    if (eventType !== "routine_report"
+        && eventType !== "spike_alert"
+        && eventType !== "device_discovery") {
         throw new Error("Invalid event type");
     }
     let devices;
@@ -128,6 +145,12 @@ function parsePayload(body) {
     }
     if (new Set(devices.map((device) => device.mac)).size !== devices.length) {
         throw new Error("Duplicate MAC addresses are not allowed");
+    }
+    if (eventType === "device_discovery"
+        && (devices.length === 0
+            || devices.some((device) =>
+                typeof device.ip_address !== "string" || typeof device.reachable !== "boolean"))) {
+        throw new Error("Device discovery requires IP addresses and reachability for every device");
     }
     if (eventType === "spike_alert") {
         const spikeMac = typeof candidate.mac === "string" ? candidate.mac.toLowerCase() : "";
@@ -196,8 +219,30 @@ async function handleWifiStats(req, res) {
         const newAlerts = [];
         for (const incoming of parsed.devices) {
             const previous = devices.get(incoming.mac);
+            if (parsed.eventType === "device_discovery") {
+                devices.set(incoming.mac, {
+                    ...(previous ?? {}),
+                    mac: incoming.mac,
+                    name: incoming.name ?? previous?.name ?? incoming.mac,
+                    bytes: previous?.bytes ?? 0,
+                    received_bytes: previous?.received_bytes ?? 0,
+                    transmitted_bytes: previous?.transmitted_bytes ?? 0,
+                    daily_bytes: previous?.daily_bytes ?? 0,
+                    daily_received_bytes: previous?.daily_received_bytes ?? 0,
+                    daily_transmitted_bytes: previous?.daily_transmitted_bytes ?? 0,
+                    daily_date: previous?.daily_date ?? day,
+                    alerted: previous?.alerted ?? false,
+                    first_seen: previous?.first_seen ?? nowIso,
+                    ip_address: incoming.ip_address,
+                    reachable: incoming.reachable,
+                    last_seen: nowIso,
+                    updated_at: nowIso,
+                });
+                continue;
+            }
             const sameDay = previous?.daily_date === day;
             const next = {
+                ...(previous ?? {}),
                 mac: incoming.mac,
                 name: incoming.name ?? previous?.name ?? incoming.mac,
                 bytes: (previous?.bytes ?? 0) + incoming.bytes,
