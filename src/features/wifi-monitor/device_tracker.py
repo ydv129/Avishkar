@@ -82,25 +82,19 @@ def _local_ip() -> Optional[str]:
     except OSError:
         return None
 
-def _local_network() -> Optional[ipaddress.IPv4Network]:
-    local_ip = _local_ip()
-    if local_ip is None:
-        return None
-    try:
-        return ipaddress.ip_network(f"{local_ip}/24", strict=False)
-    except ValueError:
-        return None
-
-def _route_info(local_ip: str) -> tuple[str, Optional[str]]:
-    """Return the connected interface and default gateway from the kernel route table."""
+def _route_info(
+    local_ip: str,
+) -> tuple[str, Optional[str], Optional[ipaddress.IPv4Network]]:
+    """Return the connected interface, gateway, and subnet from the kernel route table."""
     try:
         lines = ROUTE_TABLE.read_text(encoding="ascii").splitlines()[1:]
     except (OSError, UnicodeError):
-        return "", None
+        return "", None, None
 
     address = ipaddress.IPv4Address(local_ip)
     interface = ""
     best_prefix = -1
+    network: Optional[ipaddress.IPv4Network] = None
     gateway: Optional[str] = None
     for line in lines:
         fields = line.split()
@@ -115,12 +109,18 @@ def _route_info(local_ip: str) -> tuple[str, Optional[str]]:
             route_network = ipaddress.ip_network(f"{destination}/{prefix}", strict=False)
         except (ValueError, struct.error):
             continue
-        if route_flags & 0x1 and address in route_network and prefix > best_prefix:
+        if (
+            route_flags & 0x3 == 0x1
+            and prefix > 0
+            and address in route_network
+            and prefix > best_prefix
+        ):
             interface = fields[0]
             best_prefix = prefix
+            network = route_network
         if route_flags & 0x3 == 0x3 and destination == ipaddress.IPv4Address("0.0.0.0"):
             gateway = str(gateway_address)
-    return interface, gateway
+    return interface, gateway, network
 
 def _interface_mac(interface: str) -> str:
     if not interface or not re.fullmatch(r"[a-zA-Z0-9_.-]+", interface):
@@ -149,21 +149,23 @@ def discover_devices(
     network: Optional[ipaddress.IPv4Network] = None,
     ping_timeout_seconds: float = 0.5,
 ) -> DiscoveryResult:
-    """Actively probe the current local /24 and return real kernel neighbor data."""
+    """Actively probe the current local subnet and return real kernel neighbor data."""
     local_ip = _local_ip()
     if local_ip is None:
         return DiscoveryResult((), NO_DEVICE_MESSAGE)
     try:
         local_address = ipaddress.IPv4Address(local_ip)
-        local_network = ipaddress.ip_network(f"{local_address}/24", strict=False)
     except ipaddress.AddressValueError:
         return DiscoveryResult((), NO_DEVICE_MESSAGE)
+
+    interface, gateway_ip, local_network = _route_info(local_ip)
+    if local_network is None:
+        local_network = ipaddress.ip_network(f"{local_address}/24", strict=False)
 
     selected_network = local_network
     if network is not None and network.subnet_of(local_network) and local_address in network:
         selected_network = network
 
-    interface, gateway_ip = _route_info(local_ip)
     local_device = Device(local_ip, _interface_mac(interface), interface, True)
     found: dict[str, Device] = {local_ip: local_device}
     scan_error: Optional[str] = None
