@@ -1,5 +1,4 @@
 import sys
-import threading
 import types
 import unittest
 from dataclasses import dataclass
@@ -7,14 +6,18 @@ from unittest.mock import Mock, patch
 from urllib.error import URLError
 
 from spike_detector import (
+    COOLDOWN_S,
+    DISCOVERY_START_S,
     MANAGED_WINDOW_S,
+    MONITOR_BATCH_WRITE_INTERVAL_S,
     MONITOR_WINDOW_S,
+    UPLOAD_CONTROL_START_S,
     CaptureState,
+    _control_url,
     _ensure_managed_wifi,
     _get_control_status,
+    _managed_window,
     _scan_shared_devices,
-    _start_shared_device_scan,
-    _wait_for_shared_device_scan,
     capture_window,
 )
 
@@ -76,8 +79,26 @@ class CaptureStateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             CaptureState().add("02:00:00:00:00:01", 1, "unknown", 1.0)
 
+    def test_batch_drain_preserves_spike_window_and_resets_reported_bytes(self) -> None:
+        state = CaptureState()
+        state.add("02:00:00:00:00:01", 120, "received_bytes", 1.0)
+
+        report = state.drain_report()
+
+        self.assertEqual(report["devices"][0]["bytes"], 120)
+        self.assertEqual(state.report("routine_report")["devices"], [])
+        self.assertEqual(state.bucket_totals["02:00:00:00:00:01"], 120)
+
 
 class ControlStatusTests(unittest.TestCase):
+    def test_control_url_uses_the_stats_endpoint_when_app_base_is_unset(self) -> None:
+        with (
+            patch("spike_detector.API_BASE_URL", ""),
+            patch("spike_detector.STATS_ENDPOINT", "https://netguard.example/api/wifi-stats"),
+            patch("spike_detector.API_KEY", "client-key"),
+        ):
+            self.assertEqual(_control_url(), "https://netguard.example/api/control")
+
     @patch("spike_detector._control_request", side_effect=URLError("offline"))
     def test_control_failure_does_not_default_to_start(self, _request: object) -> None:
         self.assertEqual(_get_control_status(), (None, None))
@@ -131,28 +152,6 @@ class SharedModeDiscoveryTests(unittest.TestCase):
         self.assertEqual(payload["devices"][0]["ip_address"], "192.168.1.20")
         self.assertTrue(payload["devices"][0]["reachable"])
 
-    def test_shared_scan_runs_in_background_and_can_be_waited_on(self) -> None:
-        finished = threading.Event()
-        with patch("spike_detector._scan_shared_devices", side_effect=finished.set):
-            _start_shared_device_scan()
-            self.assertTrue(finished.wait(timeout=1))
-            _wait_for_shared_device_scan()
-
-    def test_shared_scan_is_rate_limited_to_30_seconds(self) -> None:
-        with (
-            patch("spike_detector.SHARED_LAST_SCAN_AT", None),
-            patch("spike_detector.time.monotonic", side_effect=(100.0, 129.0, 130.0)),
-            patch("spike_detector._scan_shared_devices") as scan,
-        ):
-            _start_shared_device_scan()
-            _wait_for_shared_device_scan()
-            _start_shared_device_scan()
-            _start_shared_device_scan()
-            _wait_for_shared_device_scan()
-
-        self.assertEqual(scan.call_count, 2)
-
-
 class RuntimeWindowTests(unittest.TestCase):
     def test_monitor_window_saves_payload_before_reconnecting(self) -> None:
         scapy_module = types.ModuleType("scapy")
@@ -167,17 +166,89 @@ class RuntimeWindowTests(unittest.TestCase):
             patch("spike_detector.enter_monitor_mode"),
             patch("spike_detector.leave_monitor_mode", side_effect=lambda: order.append("managed")),
             patch("spike_detector._record_packet", return_value=False),
-            patch("spike_detector.time.monotonic", side_effect=(0.0, 0.0, 0.0, 60.0)),
+            patch("spike_detector.time.monotonic", side_effect=(0.0, 0.0, 0.0, 120.0, 120.0)),
         ):
             payload = capture_window(lambda value: order.append(f"saved:{value['event_id']}"))
 
-        self.assertEqual(MONITOR_WINDOW_S, 60)
-        self.assertEqual(MANAGED_WINDOW_S, 20)
+        self.assertEqual(MONITOR_WINDOW_S, 120)
+        self.assertEqual(MANAGED_WINDOW_S, 60)
+        self.assertEqual(MONITOR_BATCH_WRITE_INTERVAL_S, 5)
+        self.assertEqual(COOLDOWN_S, 60)
         self.assertEqual(order, [f"saved:{payload['event_id']}", "managed"])
+
+    def test_capture_batches_packet_counters_every_five_seconds(self) -> None:
+        scapy_module = types.ModuleType("scapy")
+        scapy_all = types.ModuleType("scapy.all")
+        scapy_all.Dot11 = type("Dot11", (), {})
+        scapy_module.all = scapy_all
+        clock = [0.0]
+        writes: list[dict[str, object]] = []
+
+        def sniff(**kwargs: object) -> None:
+            kwargs["stop_filter"](object())
+            clock[0] += kwargs["timeout"]
+
+        def record_packet(_packet: object, state: CaptureState, _dot11: type[object]) -> bool:
+            state.add("02:00:00:00:00:01", 100, "received_bytes", clock[0])
+            return False
+
+        scapy_all.sniff = sniff
+        with (
+            patch.dict(sys.modules, {"scapy": scapy_module, "scapy.all": scapy_all}),
+            patch("spike_detector.enter_monitor_mode"),
+            patch("spike_detector.leave_monitor_mode"),
+            patch("spike_detector._record_packet", side_effect=record_packet),
+            patch("spike_detector.time.monotonic", side_effect=lambda: clock[0]),
+        ):
+            capture_window(writes.append)
+
+        self.assertEqual(len(writes), MONITOR_WINDOW_S // MONITOR_BATCH_WRITE_INTERVAL_S + 1)
+        self.assertEqual(writes[0]["devices"][0]["bytes"], 500)
+        self.assertEqual(writes[-1]["devices"], [])
+
+    def test_managed_phases_discover_then_upload_and_poll_control(self) -> None:
+        clock = [0.0]
+        events: list[tuple[str, float]] = []
+
+        def record_event(name: str) -> None:
+            events.append((name, clock[0]))
+
+        with (
+            patch("spike_detector.time.monotonic", side_effect=lambda: clock[0]),
+            patch("spike_detector.time.sleep", side_effect=lambda duration: clock.__setitem__(0, clock[0] + duration)),
+            patch("spike_detector._scan_shared_devices", side_effect=lambda: record_event("discover")),
+            patch("spike_detector._get_control_status", side_effect=lambda: (record_event("control") or ("START", None))),
+        ):
+            delivered = _managed_window(MANAGED_WINDOW_S, lambda: record_event("upload") or True)
+
+        self.assertTrue(delivered)
+        self.assertEqual(events[0], ("discover", DISCOVERY_START_S))
+        self.assertEqual(events[1], ("upload", UPLOAD_CONTROL_START_S))
+        self.assertEqual(events[2], ("control", UPLOAD_CONTROL_START_S))
+        self.assertEqual(events[-1], ("control", MANAGED_WINDOW_S))
+
+    def test_stopped_managed_mode_returns_when_start_is_observed(self) -> None:
+        clock = [0.0]
+        statuses = iter((("STOP", None), ("START", None)))
+
+        with (
+            patch("spike_detector.time.monotonic", side_effect=lambda: clock[0]),
+            patch("spike_detector.time.sleep", side_effect=lambda duration: clock.__setitem__(0, clock[0] + duration)),
+            patch("spike_detector._get_control_status", side_effect=lambda: next(statuses)),
+            patch("spike_detector._scan_shared_devices"),
+        ):
+            delivered = _managed_window(
+                MANAGED_WINDOW_S,
+                lambda: False,
+                wait_for_start=True,
+            )
+
+        self.assertFalse(delivered)
+        self.assertEqual(clock[0], 5.0)
 
     @patch("spike_detector.time.sleep")
     @patch("spike_detector._run")
-    def test_managed_wifi_retries_connection_three_times(self, run: object, _sleep: object) -> None:
+    def test_managed_wifi_retries_connection_three_times(self, run: object, sleep: object) -> None:
         run.side_effect = [
             None,
             None,
@@ -195,6 +266,7 @@ class RuntimeWindowTests(unittest.TestCase):
             if call.args == ("nmcli", "dev", "connect", "wlan0")
         ]
         self.assertEqual(len(connect_calls), 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 5])
 
 
 if __name__ == "__main__":

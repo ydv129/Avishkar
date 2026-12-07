@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-import threading
 import time
 import uuid
 from collections import defaultdict, deque
@@ -19,17 +18,19 @@ ROUTINE_WINDOW_S = 300
 BUCKET_S = 5
 SPIKE_LIMIT_BYTES = 10 * 1024 * 1024
 COOLDOWN_S = 60
-MONITOR_WINDOW_S = 60
-MANAGED_WINDOW_S = 20
+MONITOR_WINDOW_S = 120
+MANAGED_WINDOW_S = 60
 CONTROL_POLL_INTERVAL_S = 5
-SHARED_SCAN_INTERVAL_S = 30
+MONITOR_BATCH_WRITE_INTERVAL_S = 5
+DISCOVERY_START_S = 15
+UPLOAD_CONTROL_START_S = 35
 WIFI_CONNECT_ATTEMPTS = 3
+WIFI_CONNECT_RETRY_DELAY_S = 5
 WIFI_IFACE = "wlan0"
 API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
+STATS_ENDPOINT = os.environ.get("NETGUARD_STATS_ENDPOINT", "").rstrip("/")
 API_KEY = os.environ.get("NETGUARD_API_KEY") or os.environ.get("EXPO_PUBLIC_NETGUARD_API_KEY", "")
 MAC_PATTERN = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
-SHARED_SCAN_LOCK = threading.Lock()
-SHARED_LAST_SCAN_AT: float | None = None
 
 
 class CaptureState:
@@ -83,6 +84,15 @@ class CaptureState:
             payload.update({"mac": self.spike_mac, "bytes": self.spike_bytes})
         return payload
 
+    def drain_report(self) -> dict[str, Any] | None:
+        if not self.devices:
+            return None
+        payload = self.report("routine_report")
+        self.devices = defaultdict(
+            lambda: {"bytes": 0, "received_bytes": 0, "transmitted_bytes": 0}
+        )
+        return payload
+
 
 def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(args, capture_output=True, text=True, timeout=15, check=False)
@@ -119,12 +129,18 @@ def leave_monitor_mode() -> None:
 
 
 def _control_url() -> str:
-    parsed = urlsplit(API_BASE_URL)
+    base_url = API_BASE_URL
+    stats_suffix = "/api/wifi-stats"
+    if not base_url and STATS_ENDPOINT.endswith(stats_suffix):
+        base_url = STATS_ENDPOINT[:-len(stats_suffix)]
+    parsed = urlsplit(base_url)
     if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
-        raise ValueError("EXPO_PUBLIC_API_BASE_URL must be an HTTPS URL without embedded credentials")
+        raise ValueError(
+            "EXPO_PUBLIC_API_BASE_URL or NETGUARD_STATS_ENDPOINT must identify an HTTPS URL"
+        )
     if not API_KEY:
         raise ValueError("NETGUARD_API_KEY is not configured")
-    return f"{API_BASE_URL}/api/control"
+    return f"{base_url}/api/control"
 
 
 def _control_request(method: str, body: dict[str, str | None] | None = None) -> dict[str, Any]:
@@ -181,7 +197,7 @@ def _ensure_managed_wifi() -> None:
         except (OSError, RuntimeError, subprocess.SubprocessError):
             if attempt == WIFI_CONNECT_ATTEMPTS - 1:
                 raise
-            time.sleep(2)
+            time.sleep(WIFI_CONNECT_RETRY_DELAY_S)
 
 
 def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> bool:
@@ -213,6 +229,7 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
     enter_monitor_mode()
     state = CaptureState()
     started = time.monotonic()
+    last_batch_at = started
     event_type = "routine_report"
     payload: dict[str, Any]
     try:
@@ -234,6 +251,12 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
             if packets_seen_spike:
                 event_type = "spike_alert"
                 break
+            now = time.monotonic()
+            if now - last_batch_at >= MONITOR_BATCH_WRITE_INTERVAL_S:
+                batch = state.drain_report()
+                if batch is not None:
+                    save_payload(batch)
+                last_batch_at = now
     finally:
         try:
             payload = state.report(event_type)
@@ -250,16 +273,44 @@ def _handle_control_status(status: str | None, observed_status: str | None) -> N
         _clear_control_acknowledgement("STOP")
 
 
-def _managed_window(duration: int, flush_pending: Callable[[], bool]) -> bool:
-    delivered = flush_pending()
-    deadline = time.monotonic() + duration
+def _managed_window(
+    duration: int,
+    flush_pending: Callable[[], bool],
+    *,
+    wait_for_start: bool = False,
+) -> bool:
+    started = time.monotonic()
+    deadline = started + duration
+    discovery_at = min(started + DISCOVERY_START_S, deadline)
+    upload_at = min(started + UPLOAD_CONTROL_START_S, deadline)
+    next_control_check = started if wait_for_start else upload_at
+    discovered = False
+    delivered = False
     while True:
-        status, observed_status = _get_control_status()
-        _handle_control_status(status, observed_status)
+        now = time.monotonic()
+        if not discovered and now >= discovery_at:
+            try:
+                _scan_shared_devices()
+            except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                print(f"[monitor] managed-mode device discovery failed: {error}", flush=True)
+            discovered = True
+        if now >= upload_at:
+            delivered = flush_pending() or delivered
+        if now >= next_control_check:
+            status, observed_status = _get_control_status()
+            _handle_control_status(status, observed_status)
+            if wait_for_start and status == "START":
+                return delivered
+            next_control_check = now + CONTROL_POLL_INTERVAL_S
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return delivered
-        time.sleep(min(CONTROL_POLL_INTERVAL_S, remaining))
+        next_event = min(deadline, discovery_at if not discovered else deadline)
+        if next_control_check > now:
+            next_event = min(next_event, next_control_check)
+        if upload_at > now:
+            next_event = min(next_event, upload_at)
+        time.sleep(min(max(0.0, next_event - now), remaining))
 
 
 def _scan_shared_devices() -> None:
@@ -294,36 +345,6 @@ def _scan_shared_devices() -> None:
     print(f"[monitor] shared-mode inventory queued: {len(devices)} devices", flush=True)
 
 
-def _start_shared_device_scan() -> None:
-    global SHARED_LAST_SCAN_AT
-    now = time.monotonic()
-    if SHARED_LAST_SCAN_AT is not None and now - SHARED_LAST_SCAN_AT < SHARED_SCAN_INTERVAL_S:
-        return
-    if not SHARED_SCAN_LOCK.acquire(blocking=False):
-        return
-    SHARED_LAST_SCAN_AT = now
-
-    def scan() -> None:
-        try:
-            _scan_shared_devices()
-        except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            print(f"[monitor] shared-mode ARP discovery failed: {error}", flush=True)
-        finally:
-            SHARED_SCAN_LOCK.release()
-
-    worker = threading.Thread(target=scan, name="shared-device-discovery", daemon=True)
-    try:
-        worker.start()
-    except RuntimeError:
-        SHARED_SCAN_LOCK.release()
-        raise
-
-
-def _wait_for_shared_device_scan() -> None:
-    SHARED_SCAN_LOCK.acquire()
-    SHARED_SCAN_LOCK.release()
-
-
 def main() -> None:
     from sync import flush_pending, queue_payload
 
@@ -341,25 +362,38 @@ def main() -> None:
         _handle_control_status(status, observed_status)
         if status == "STOP":
             print("[monitor] STOPPED via App - staying in managed mode", flush=True)
-            _start_shared_device_scan()
-            _managed_window(MANAGED_WINDOW_S, flush_pending)
-            flush_pending()
+            _managed_window(MANAGED_WINDOW_S, flush_pending, wait_for_start=True)
             continue
         if status != "START":
             time.sleep(CONTROL_POLL_INTERVAL_S)
             continue
 
-        _wait_for_shared_device_scan()
-        flush_pending()
-        payload = capture_window(queue_payload)
+        try:
+            payload = capture_window(queue_payload)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"[monitor] monitor cycle failed: {error}", flush=True)
+            while True:
+                try:
+                    _ensure_managed_wifi()
+                    break
+                except (OSError, RuntimeError, subprocess.SubprocessError) as reconnect_error:
+                    print(
+                        f"[monitor] managed Wi-Fi reconnect failed: {reconnect_error}",
+                        flush=True,
+                    )
+                    time.sleep(CONTROL_POLL_INTERVAL_S)
+            continue
         print(
             f"[monitor] captured {len(payload['devices'])} MAC counters "
             f"({payload['event_type']})",
             flush=True,
         )
-        delivered = _managed_window(MANAGED_WINDOW_S, flush_pending)
-        if delivered and payload["event_type"] == "spike_alert":
-            _managed_window(COOLDOWN_S, flush_pending)
+        managed_duration = (
+            max(MANAGED_WINDOW_S, COOLDOWN_S)
+            if payload["event_type"] == "spike_alert"
+            else MANAGED_WINDOW_S
+        )
+        _managed_window(managed_duration, flush_pending)
 
 
 if __name__ == "__main__":

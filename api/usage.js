@@ -47,11 +47,13 @@ export default async function handler(req, res) {
       (value) => typeof value === "object" && value !== null && Array.isArray(value.devices),
     );
     const alerts = await readJson(ALERTS_LOG_PATH, Array.isArray);
-    const devices = (summary?.devices ?? []).map((device) => ({
-      mac: device.mac,
-      name: device.name,
-      bytes: device.daily_bytes,
-    }));
+    const devices = (summary?.devices ?? [])
+      .filter((device) => typeof device.ip_address === "string")
+      .map((device) => ({
+        mac: device.mac,
+        name: device.name,
+        bytes: device.daily_bytes,
+      }));
     const received = (summary?.devices ?? []).reduce(
       (total, device) => total + device.received_bytes,
       0,

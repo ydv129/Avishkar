@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { COLORS } from "./design";
 
@@ -39,14 +39,6 @@ const stringField = (record: Record<string, unknown>, ...keys: string[]): string
     if (typeof value === "string" && value.trim()) return value.trim();
   }
   return "";
-};
-
-const numberField = (record: Record<string, unknown>, ...keys: string[]): number | null => {
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
-  }
-  return null;
 };
 
 const requestControlApi = async (
@@ -97,18 +89,6 @@ const parseControlResponse = (value: unknown): ControlResponse => {
   };
 };
 
-const usageSignature = (value: unknown): string => {
-  const devices = asRecord(value)?.devices;
-  if (!Array.isArray(devices)) throw new Error("Usage API returned no device data");
-  return JSON.stringify(devices.map((device) => {
-    const record = asRecord(device);
-    return [
-      stringField(record ?? {}, "mac", "mac_address"),
-      numberField(record ?? {}, "bytes", "daily_bytes"),
-    ];
-  }).sort((left, right) => String(left[0]).localeCompare(String(right[0]))));
-};
-
 const controlErrorText = (error: unknown): string =>
   error instanceof ControlError && error.status === 401
     ? "Key galat hai, .env check karo"
@@ -119,9 +99,6 @@ export function MonitorControl() {
   const [error, setError] = useState<string | null>(null);
   const [cycleStartedAt, setCycleStartedAt] = useState<number | null>(null);
   const [stopElapsedSeconds, setStopElapsedSeconds] = useState(0);
-  const acknowledgedAtRef = useRef<string | null>(null);
-  const acknowledgedSignatureRef = useRef<string | null>(null);
-  const stableSinceRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!["STOPPING", "WAITING"].includes(phase) || cycleStartedAt === null) return;
@@ -149,10 +126,13 @@ export function MonitorControl() {
         if (phase === "CHECKING") {
           if (control.status === "START") {
             setPhase("RUNNING");
+          } else if (control.observedStatus === "STOP") {
+            setCycleStartedAt(null);
+            setPhase("STOPPED");
           } else {
             setCycleStartedAt(Date.now());
             setStopElapsedSeconds(0);
-            setPhase(control.observedStatus === "STOP" ? "WAITING" : "STOPPING");
+            setPhase("WAITING");
           }
           return;
         }
@@ -162,32 +142,11 @@ export function MonitorControl() {
           return;
         }
 
-        if (
-          control.status === "STOP"
-          && control.observedStatus === "STOP"
-          && control.observedAt
-        ) {
-          const currentSignature = usageSignature(await requestControlApi("/api/usage", "GET"));
-          if (!active) return;
-          if (acknowledgedAtRef.current !== control.observedAt) {
-            acknowledgedAtRef.current = control.observedAt;
-            acknowledgedSignatureRef.current = currentSignature;
-            stableSinceRef.current = Date.now();
-          } else if (acknowledgedSignatureRef.current !== currentSignature) {
-            acknowledgedSignatureRef.current = currentSignature;
-            stableSinceRef.current = Date.now();
-          } else if (
-            stableSinceRef.current !== null
-            && Date.now() - stableSinceRef.current >= 10_000
-          ) {
-            setPhase("STOPPED");
-            setCycleStartedAt(null);
-            return;
-          }
-        } else {
-          acknowledgedAtRef.current = null;
-          acknowledgedSignatureRef.current = null;
-          stableSinceRef.current = null;
+        if (control.status === "STOP" && control.observedStatus === "STOP") {
+          setPhase("STOPPED");
+          setCycleStartedAt(null);
+        } else if (control.status === "START") {
+          setPhase("RUNNING");
         }
       } catch (caught) {
         if (active) {
@@ -210,18 +169,15 @@ export function MonitorControl() {
   const changeStatus = async (status: RequestedStatus): Promise<void> => {
     setError(null);
     try {
-      const saved = parseControlResponse(
+      parseControlResponse(
         await requestControlApi("/api/control", "POST", { status }),
       );
       if (status === "STOP") {
-        acknowledgedAtRef.current = null;
-        acknowledgedSignatureRef.current = null;
-        stableSinceRef.current = null;
         setCycleStartedAt(Date.now());
         setStopElapsedSeconds(0);
         setPhase("STOPPING");
       } else {
-        setPhase(saved.status === "START" ? "STARTING" : "RUNNING");
+        setPhase("STARTING");
       }
     } catch (caught) {
       setError(controlErrorText(caught));
@@ -245,11 +201,11 @@ export function MonitorControl() {
     : phase === "STOPPED"
       ? "STOP ho gaya - Ab SSH kar sakte ho"
       : phase === "STOPPING"
-        ? "Stopping monitor... Uno will check in next 1 min window"
+        ? "Uno will check in the next 3 min window. Keep hotspot ON."
         : phase === "WAITING"
-          ? stopElapsedSeconds >= 90 && acknowledgedAtRef.current === null
-            ? "Uno is in monitor mode, it will stop in next 1 min window. Keep hotspot ON."
-            : "Waiting for Uno to reconnect - Uno checks control every 1 min"
+          ? stopElapsedSeconds >= 90
+            ? "Uno is in monitor mode, it will stop in the next 3 min window."
+            : "Stopping... Uno checks every 3 min, please wait. Keep hotspot ON."
           : phase === "STARTING"
             ? "Waiting for monitor control"
             : "Checking Vercel control status";
