@@ -13,7 +13,6 @@
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.17",
-    "@expo/ngrok": "^4.1.0",
     "@expo/vector-icons": "^15.1.1",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@vercel/blob": "^2.9.0",
