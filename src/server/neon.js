@@ -5,7 +5,7 @@ let clientUrl;
 
 export function getNeon() {
   const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL is not configured");
+  if (!url) throw new Error("Database is not configured");
   if (clientUrl !== url) {
     client = neon(url);
     clientUrl = url;
@@ -55,19 +55,16 @@ export async function storeWifiStats(payload, now = new Date()) {
     upserted AS (
       INSERT INTO devices (
         mac, name, ip_address, bytes, received_bytes, transmitted_bytes,
-        daily_bytes, daily_received_bytes, daily_transmitted_bytes, daily_date,
-        alerted, updated_at, first_seen, last_seen, reachable
+        daily_bytes, daily_date, alerted, updated_at, first_seen, last_seen, reachable
       )
       SELECT
         incoming.mac,
         COALESCE(NULLIF(incoming.name, ''), incoming.mac),
-        incoming.ip_address::inet,
+        incoming.ip_address,
         CASE WHEN incoming.event_type = 'device_discovery' THEN 0 ELSE incoming.bytes END,
         CASE WHEN incoming.event_type = 'device_discovery' THEN 0 ELSE incoming.received_bytes END,
         CASE WHEN incoming.event_type = 'device_discovery' THEN 0 ELSE incoming.transmitted_bytes END,
         CASE WHEN incoming.event_type = 'device_discovery' THEN 0 ELSE incoming.bytes END,
-        CASE WHEN incoming.event_type = 'device_discovery' THEN 0 ELSE incoming.received_bytes END,
-        CASE WHEN incoming.event_type = 'device_discovery' THEN 0 ELSE incoming.transmitted_bytes END,
         incoming.today,
         incoming.event_type <> 'device_discovery'
           AND incoming.bytes >= incoming.alert_limit,
@@ -92,16 +89,6 @@ export async function storeWifiStats(payload, now = new Date()) {
           WHEN devices.daily_date = EXCLUDED.daily_date
             THEN devices.daily_bytes + EXCLUDED.daily_bytes
           ELSE EXCLUDED.daily_bytes
-        END,
-        daily_received_bytes = CASE
-          WHEN devices.daily_date = EXCLUDED.daily_date
-            THEN devices.daily_received_bytes + EXCLUDED.daily_received_bytes
-          ELSE EXCLUDED.daily_received_bytes
-        END,
-        daily_transmitted_bytes = CASE
-          WHEN devices.daily_date = EXCLUDED.daily_date
-            THEN devices.daily_transmitted_bytes + EXCLUDED.daily_transmitted_bytes
-          ELSE EXCLUDED.daily_transmitted_bytes
         END,
         alerted = CASE
           WHEN devices.daily_date = EXCLUDED.daily_date

@@ -1,6 +1,4 @@
-import { get, put } from "@vercel/blob";
-
-const PUSH_TOKENS_PATH = "netguard/push-tokens.json";
+import { getNeon } from "../server/neon.js";
 
 type ExpoPushToken = string;
 
@@ -9,30 +7,22 @@ const isTokenList = (value: unknown): value is ExpoPushToken[] =>
   && value.every((token) => typeof token === "string" && token.length > 0 && token.length <= 1024);
 
 export const readPushTokens = async (): Promise<ExpoPushToken[]> => {
-  const result = await get(PUSH_TOKENS_PATH, { access: "private", useCache: false });
-  if (!result) return [];
-  if (result.statusCode !== 200 || !result.stream) {
-    throw new Error("Push token storage could not be read");
-  }
-  const tokens: unknown = await new Response(result.stream).json();
+  const sql = getNeon();
+  const rows = await sql`SELECT token FROM push_tokens ORDER BY token`;
+  const tokens: unknown = rows.map((row) => row.token);
   if (!isTokenList(tokens)) throw new Error("Stored push tokens have an invalid format");
   return tokens;
 };
 
 export const registerPushToken = async (token: ExpoPushToken): Promise<boolean> => {
-  const storedTokens = await readPushTokens();
-  const tokens = [...new Set(storedTokens)];
-  const registered = tokens.includes(token);
-  if (!registered) tokens.push(token);
-  if (registered && tokens.length === storedTokens.length) return false;
-  await put(PUSH_TOKENS_PATH, JSON.stringify(tokens), {
-    access: "private",
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 0,
-  });
-  return !registered;
+  const sql = getNeon();
+  const rows = await sql`
+    INSERT INTO push_tokens (token)
+    VALUES (${token})
+    ON CONFLICT (token) DO NOTHING
+    RETURNING token
+  `;
+  return rows.length > 0;
 };
 
 export const sendPushNotification = async (

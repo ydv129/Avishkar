@@ -28,7 +28,7 @@ export default async function handler(req, res) {
   }
   if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
   if (!process.env.DATABASE_URL) {
-    return res.status(503).json({ error: "DATABASE_URL is not configured" });
+    return res.status(503).json({ error: "Database is not configured" });
   }
 
   try {

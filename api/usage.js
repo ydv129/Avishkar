@@ -34,7 +34,7 @@ export default async function handler(req, res) {
   }
   if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
   if (!process.env.DATABASE_URL) {
-    return res.status(503).json({ error: "DATABASE_URL is not configured" });
+    return res.status(503).json({ error: "Database is not configured" });
   }
 
   try {
@@ -44,7 +44,7 @@ export default async function handler(req, res) {
         SELECT
           mac, name, ip_address, reachable, first_seen, last_seen,
           bytes, received_bytes, transmitted_bytes,
-          daily_bytes, daily_received_bytes, daily_transmitted_bytes
+          daily_bytes
         FROM devices
         ORDER BY mac
       `,
@@ -69,8 +69,6 @@ export default async function handler(req, res) {
       daily_bytes: safeNumber(device.daily_bytes, "daily bytes"),
       received_bytes: safeNumber(device.received_bytes, "received bytes"),
       transmitted_bytes: safeNumber(device.transmitted_bytes, "transmitted bytes"),
-      daily_received_bytes: safeNumber(device.daily_received_bytes, "daily received bytes"),
-      daily_transmitted_bytes: safeNumber(device.daily_transmitted_bytes, "daily transmitted bytes"),
     }));
     const received = safeNumber(
       devices.reduce((total, device) => total + device.received_bytes, 0),

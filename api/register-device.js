@@ -14,6 +14,9 @@ async function handleRegisterDevice(req, res) {
   if (req.headers["x-api-key"] !== process.env.NETGUARD_API_KEY) {
     return res.status(401).json({ error: "Unauthorized" });
   }
+  if (!process.env.DATABASE_URL) {
+    return res.status(503).json({ error: "Database is not configured" });
+  }
   if (
     typeof req.body !== "object"
     || req.body === null

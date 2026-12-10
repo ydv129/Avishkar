@@ -7,15 +7,7 @@ function cors(res) {
 }
 
 function isStatus(value) {
-  return value === "START" || value === "STOP";
-}
-
-function toDatabaseStatus(status) {
-  return status === "STOP" ? "STOPPED" : "START";
-}
-
-function toApiStatus(status) {
-  return status === "STOPPED" ? "STOP" : "START";
+  return value === "START" || value === "STOPPED";
 }
 
 function isAuthorized(req) {
@@ -27,16 +19,20 @@ function isAuthorized(req) {
 
 function formatControl(row) {
   return {
-    status: toApiStatus(row.status),
+    status: row.status,
     ...(row.updated_at ? { updatedAt: new Date(row.updated_at).toISOString() } : {}),
-    observedStatus: row.observed_status ? toApiStatus(row.observed_status) : null,
+    observedStatus: row.observed_status ?? null,
     observedAt: row.observed_at ? new Date(row.observed_at).toISOString() : null,
   };
 }
 
 async function readControl(sql) {
   const rows = await sql`
-    SELECT status, updated_at, observed_status, observed_at
+    SELECT
+      status,
+      "updatedAt" AS updated_at,
+      "observedStatus" AS observed_status,
+      "observedAt" AS observed_at
     FROM control
     WHERE id = 1
     LIMIT 1
@@ -53,7 +49,7 @@ export default async function handler(req, res) {
     }
     if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
     if (!process.env.DATABASE_URL) {
-      return res.status(503).json({ error: "DATABASE_URL is not configured" });
+      return res.status(503).json({ error: "Database is not configured" });
     }
 
     const sql = getNeon();
@@ -67,34 +63,38 @@ export default async function handler(req, res) {
     }
     const body = req.body;
     if (!isStatus(body.status)) {
-      return res.status(400).json({ error: "status must be START or STOP" });
+      return res.status(400).json({ error: "status must be START or STOPPED" });
     }
 
     if (body.observedStatus !== undefined) {
       if (body.observedStatus !== null && !isStatus(body.observedStatus)) {
-        return res.status(400).json({ error: "observedStatus must be START, STOP, or null" });
+        return res.status(400).json({ error: "observedStatus must be START, STOPPED, or null" });
       }
 
       const currentStatus = current?.status ?? "START";
       if (body.observedStatus === null) {
-        const observedToClear = toDatabaseStatus(body.status);
+        const observedToClear = body.status;
         if (current?.observed_status !== observedToClear) {
           return res.status(409).json({ error: "Observed status does not match the stored status" });
         }
         const rows = await sql`
           UPDATE control
-          SET observed_status = NULL, observed_at = NULL
-          WHERE id = 1 AND observed_status = ${observedToClear}
-          RETURNING status, updated_at, observed_status, observed_at
+          SET "observedStatus" = NULL, "observedAt" = NULL
+          WHERE id = 1 AND "observedStatus" = ${observedToClear}
+          RETURNING
+            status,
+            "updatedAt" AS updated_at,
+            "observedStatus" AS observed_status,
+            "observedAt" AS observed_at
         `;
         return rows[0]
           ? res.status(200).json(formatControl(rows[0]))
           : res.status(409).json({ error: "Control state changed while acknowledging status" });
       }
 
-      const observedStatus = toDatabaseStatus(body.observedStatus);
+      const observedStatus = body.observedStatus;
       if (
-        toDatabaseStatus(body.status) !== currentStatus
+        body.status !== currentStatus
         || observedStatus !== currentStatus
       ) {
         return res.status(409).json({ error: "Observed status does not match requested status" });
@@ -102,26 +102,33 @@ export default async function handler(req, res) {
       const now = new Date().toISOString();
       const rows = await sql`
         UPDATE control
-        SET observed_status = ${observedStatus}, observed_at = ${now}::timestamptz
+        SET "observedStatus" = ${observedStatus}, "observedAt" = ${now}::timestamptz
         WHERE id = 1 AND status = ${currentStatus}
-        RETURNING status, updated_at, observed_status, observed_at
+        RETURNING
+          status,
+          "updatedAt" AS updated_at,
+          "observedStatus" AS observed_status,
+          "observedAt" AS observed_at
       `;
       return rows[0]
         ? res.status(200).json(formatControl(rows[0]))
         : res.status(409).json({ error: "Control state changed while acknowledging status" });
     }
 
-    const databaseStatus = toDatabaseStatus(body.status);
     const now = new Date().toISOString();
     const rows = await sql`
-      INSERT INTO control (id, status, updated_at, observed_status, observed_at)
-      VALUES (1, ${databaseStatus}, ${now}::timestamptz, NULL, NULL)
+      INSERT INTO control (id, status, "updatedAt", "observedStatus", "observedAt")
+      VALUES (1, ${body.status}, ${now}::timestamptz, NULL, NULL)
       ON CONFLICT (id) DO UPDATE SET
         status = EXCLUDED.status,
-        updated_at = EXCLUDED.updated_at,
-        observed_status = NULL,
-        observed_at = NULL
-      RETURNING status, updated_at, observed_status, observed_at
+        "updatedAt" = EXCLUDED."updatedAt",
+        "observedStatus" = NULL,
+        "observedAt" = NULL
+      RETURNING
+        status,
+        "updatedAt" AS updated_at,
+        "observedStatus" AS observed_status,
+        "observedAt" AS observed_at
     `;
     return res.status(200).json(formatControl(rows[0]));
   } catch (error) {

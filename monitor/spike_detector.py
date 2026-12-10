@@ -208,10 +208,10 @@ def _get_control_status() -> tuple[str | None, str | None]:
     try:
         payload = _control_request("GET")
         status = payload.get("status")
-        if status not in ("START", "STOP"):
+        if status not in ("START", "STOPPED"):
             raise ValueError("Control API returned an invalid status")
         observed_status = payload.get("observedStatus")
-        if observed_status not in ("START", "STOP"):
+        if observed_status not in ("START", "STOPPED"):
             observed_status = None
         return status, observed_status
     except (HTTPException, OSError, TimeoutError, URLError, ValueError, json.JSONDecodeError):
@@ -317,10 +317,10 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
 
 
 def _handle_control_status(status: str | None, observed_status: str | None) -> None:
-    if status == "STOP" and observed_status != "STOP":
-        _acknowledge_control("STOP")
-    elif status == "START" and observed_status == "STOP":
-        _clear_control_acknowledgement("STOP")
+    if status == "STOPPED" and observed_status != "STOPPED":
+        _acknowledge_control("STOPPED")
+    elif status == "START" and observed_status == "STOPPED":
+        _clear_control_acknowledgement("STOPPED")
 
 
 def _managed_window(
@@ -410,7 +410,7 @@ def main() -> None:
     while True:
         status, observed_status = _get_control_status()
         _handle_control_status(status, observed_status)
-        if status == "STOP":
+        if status == "STOPPED":
             print("[monitor] STOPPED via App - staying in managed mode", flush=True)
             _managed_window(CONTROL_POLL_INTERVAL_S, flush_pending, wait_for_start=True)
             continue

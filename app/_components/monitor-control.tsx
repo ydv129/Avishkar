@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { COLORS } from "./design";
 
-type RequestedStatus = "START" | "STOP";
+type RequestedStatus = "START" | "STOPPED";
 type ControlPhase = "CHECKING" | "RUNNING" | "STOPPING" | "WAITING" | "STOPPED" | "STARTING";
 
 interface ControlResponse {
@@ -75,10 +75,10 @@ const requestControlApi = async (
 
 const parseControlResponse = (value: unknown): ControlResponse => {
   const record = asRecord(value);
-  if (record?.status !== "START" && record?.status !== "STOP") {
+  if (record?.status !== "START" && record?.status !== "STOPPED") {
     throw new Error("Control API returned an invalid status");
   }
-  const observedStatus = record.observedStatus === "START" || record.observedStatus === "STOP"
+  const observedStatus = record.observedStatus === "START" || record.observedStatus === "STOPPED"
     ? record.observedStatus
     : null;
   return {
@@ -133,7 +133,7 @@ export function MonitorControl() {
         if (currentPhase === "CHECKING") {
           if (control.status === "START") {
             setPhase("RUNNING");
-          } else if (control.observedStatus === "STOP") {
+          } else if (control.observedStatus === "STOPPED") {
             setCycleStartedAt(null);
             setPhase("STOPPED");
           } else {
@@ -149,7 +149,7 @@ export function MonitorControl() {
           return;
         }
 
-        if (control.status === "STOP" && control.observedStatus === "STOP") {
+        if (control.status === "STOPPED" && control.observedStatus === "STOPPED") {
           setPhase("STOPPED");
           setCycleStartedAt(null);
         } else if (control.status === "START") {
@@ -179,7 +179,7 @@ export function MonitorControl() {
       parseControlResponse(
         await requestControlApi("/api/control", "POST", { status }),
       );
-      if (status === "STOP") {
+      if (status === "STOPPED") {
         setCycleStartedAt(Date.now());
         setStopElapsedSeconds(0);
         setPhase("STOPPING");
@@ -223,7 +223,7 @@ export function MonitorControl() {
         accessibilityRole="button"
         accessibilityState={{ disabled }}
         disabled={disabled}
-        onPress={() => void changeStatus(phase === "RUNNING" ? "STOP" : "START")}
+        onPress={() => void changeStatus(phase === "RUNNING" ? "STOPPED" : "START")}
         style={({ pressed }) => [
           styles.monitorControlButton,
           phase === "RUNNING" && styles.monitorControlRunning,

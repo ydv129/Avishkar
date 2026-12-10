@@ -459,7 +459,7 @@ export const getDeviceDisplayName = (device: DeviceInfo, savedName?: string): st
 export const getMonitorStatus = (payload: unknown): MonitorStatus => {
   const record = asRecord(payload);
   if (record?.status === "START") return "started";
-  if (record?.status === "STOP") return "stopped";
+  if (record?.status === "STOPPED") return "stopped";
   return "unknown";
 };
 

@@ -147,7 +147,7 @@ async function handleWifiStats(req, res) {
     if (!corsAuth(req))
         return res.status(401).json({ error: "Unauthorized" });
     if (!process.env.DATABASE_URL) {
-        return res.status(503).json({ error: "DATABASE_URL is not configured" });
+        return res.status(503).json({ error: "Database is not configured" });
     }
     let parsed;
     try {

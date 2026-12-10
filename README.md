@@ -42,19 +42,19 @@ pnpm run start
 Create `.env` in the repository root for the app's API connection:
 
 ```dotenv
-EXPO_PUBLIC_API_BASE_URL=https://avishkarsms.vercel.app
+EXPO_PUBLIC_API_BASE_URL=https://avishkarsms1.vercel.app
 EXPO_PUBLIC_NETGUARD_API_KEY=<your-client-api-key>
 NETGUARD_INGEST_API_KEY=<separate-router-ingestion-key>
 # NETGUARD_API_KEY is optional; the monitor defaults to EXPO_PUBLIC_NETGUARD_API_KEY
 # Optional override; defaults to <EXPO_PUBLIC_API_BASE_URL>/api/wifi-stats
-# NETGUARD_STATS_ENDPOINT=https://avishkarsms.vercel.app/api/wifi-stats
+# NETGUARD_STATS_ENDPOINT=https://avishkarsms1.vercel.app/api/wifi-stats
 ```
 
 Replace the placeholder locally; do not commit a real key. `EXPO_PUBLIC_` variables are bundled into the app and are not confidential.
 
 ## Deploy the Vercel API
 
-The current configured API base URL is [`https://avishkarsms.vercel.app`](https://avishkarsms.vercel.app). It serves API routes, not a website; a 404 at `/` is expected. API routes require the `x-api-key` header. An unauthenticated request returning 401 only confirms that the route is reachable; it does not confirm gateway data is working.
+The current configured API base URL is [`https://avishkarsms1.vercel.app`](https://avishkarsms1.vercel.app). It serves API routes, not a website; a 404 at `/` is expected. API routes require the `x-api-key` header. An unauthenticated request returning 401 only confirms that the route is reachable; it does not confirm gateway data is working.
 
 Before deploying, configure these server-side variables in the Vercel project settings:
 
@@ -62,12 +62,11 @@ Before deploying, configure these server-side variables in the Vercel project se
 NETGUARD_API_KEY=<app-client-api-key>
 NETGUARD_INGEST_API_KEY=<separate-router-ingestion-key>
 DATABASE_URL=<neon-postgres-connection-string>
-BLOB_READ_WRITE_TOKEN=<private-vercel-blob-store-token-for-push-tokens-only>
 ```
 
-Run [`src/server/neon-schema.sql`](./src/server/neon-schema.sql) in the Neon SQL Editor before deploying. Use Neon’s pooled connection string for `DATABASE_URL`. Wi-Fi telemetry, device discovery, alerts, and monitor control state use Neon; Blob is optional and is only used for push-token storage. Existing Blob telemetry is not imported automatically, so the Neon tables start with new data.
+Run [`src/server/neon-schema.sql`](./src/server/neon-schema.sql) in the Neon SQL Editor before deploying. Use Neon’s pooled connection string for `DATABASE_URL`. Wi-Fi telemetry, device discovery, alerts, push tokens, and monitor control state use Neon. The schema creates empty tables; no Blob data is read or imported.
 
-`EXPO_PUBLIC_NETGUARD_API_KEY` in the app must match `NETGUARD_API_KEY`. The Uno monitor's `NETGUARD_INGEST_API_KEY` must match the separate ingestion key configured in Vercel; keep it separate from the app key. Do not put `DATABASE_URL`, either server-side key, or the Blob token in the mobile app.
+`EXPO_PUBLIC_NETGUARD_API_KEY` in the app must match `NETGUARD_API_KEY`. The Uno monitor's `NETGUARD_INGEST_API_KEY` must match the separate ingestion key configured in Vercel; keep it separate from the app key. Do not put `DATABASE_URL` or either server-side key in the mobile app.
 
 The Uno and app monitor-control checks run every 3 minutes; monitor START/STOP changes may take up to 3 minutes to be observed. App data auto-refresh defaults to 3 minutes and remains adjustable in Settings.
 
