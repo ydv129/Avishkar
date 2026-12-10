@@ -1,11 +1,38 @@
-import { get, put } from "@vercel/blob";
+import { BlobNotFoundError, get, put } from "@vercel/blob";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
-import { sendPushNotification } from "../src/cloud/push";
 const USAGE_SUMMARY_PATH = "netguard/usage-summary.json";
 const ALERTS_LOG_PATH = "netguard/alerts-log.json";
 const MAC_PATTERN = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const DAILY_ALERT_LIMIT_BYTES = 2 * 1024 ** 3;
+
+function isBlobNotFoundError(error) {
+    if (error instanceof BlobNotFoundError) {
+        return true;
+    }
+    if (typeof error !== "object" || error === null) {
+        return false;
+    }
+    const candidate = error;
+    return candidate.code === "NotFound"
+        || candidate.code === "NOT_FOUND"
+        || candidate.code === "not_found"
+        || candidate.status === 404
+        || candidate.statusCode === 404;
+}
+
+async function sendPushBestEffort(title, body, data) {
+    try {
+        const { sendPushNotification } = await import("../src/cloud/push");
+        await sendPushNotification(title, body, data);
+        return true;
+    }
+    catch (error) {
+        console.warn("[wifi-stats] Push notification failed; continuing without push", error);
+        return false;
+    }
+}
+
 function cors(res) {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
@@ -16,7 +43,16 @@ function blobStorageConfigured() {
         || (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID));
 }
 async function readJson(path, validate, emptyValue) {
-    const result = await get(path, { access: "private", useCache: false });
+    let result;
+    try {
+        result = await get(path, { access: "private", useCache: false });
+    }
+    catch (error) {
+        if (isBlobNotFoundError(error)) {
+            return emptyValue;
+        }
+        throw error;
+    }
     if (!result)
         return emptyValue;
     if (result.statusCode !== 200 || !result.stream) {
@@ -204,9 +240,15 @@ async function handleWifiStats(req, res) {
             if (parsed.eventType === "spike_alert") {
                 const savedAlert = alerts.find((alert) => alert.id === `spike:${parsed.eventId}`);
                 if (savedAlert && savedAlert.push_delivered !== true) {
-                    await sendPushNotification("Wi-Fi usage spike", `${savedAlert.name} exceeded the 5-second traffic limit.`, { mac: savedAlert.mac, bytes: savedAlert.bytes });
-                    savedAlert.push_delivered = true;
-                    await writeJson(ALERTS_LOG_PATH, alerts);
+                    const pushDelivered = await sendPushBestEffort(
+                        "Wi-Fi usage spike",
+                        `${savedAlert.name} exceeded the 5-second traffic limit.`,
+                        { mac: savedAlert.mac, bytes: savedAlert.bytes },
+                    );
+                    if (pushDelivered) {
+                        savedAlert.push_delivered = true;
+                        await writeJson(ALERTS_LOG_PATH, alerts);
+                    }
                 }
             }
 
@@ -291,9 +333,13 @@ async function handleWifiStats(req, res) {
         if (newAlerts.length > 0)
             await writeJson(ALERTS_LOG_PATH, nextAlerts);
         if (parsed.eventType === "spike_alert" && parsed.spikeMac && parsed.spikeBytes !== undefined) {
-            await sendPushNotification("Wi-Fi usage spike", `${devices.get(parsed.spikeMac)?.name ?? parsed.spikeMac} exceeded the 5-second traffic limit.`, { mac: parsed.spikeMac, bytes: parsed.spikeBytes });
+            const pushDelivered = await sendPushBestEffort(
+                "Wi-Fi usage spike",
+                `${devices.get(parsed.spikeMac)?.name ?? parsed.spikeMac} exceeded the 5-second traffic limit.`,
+                { mac: parsed.spikeMac, bytes: parsed.spikeBytes },
+            );
             const spikeAlert = nextAlerts.find((alert) => alert.id === `spike:${parsed.eventId}`);
-            if (spikeAlert) {
+            if (spikeAlert && pushDelivered) {
                 spikeAlert.push_delivered = true;
                 await writeJson(ALERTS_LOG_PATH, nextAlerts);
             }
