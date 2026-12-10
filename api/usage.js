@@ -47,13 +47,24 @@ export default async function handler(req, res) {
       (value) => typeof value === "object" && value !== null && Array.isArray(value.devices),
     );
     const alerts = await readJson(ALERTS_LOG_PATH, Array.isArray);
-    const devices = (summary?.devices ?? [])
-      .filter((device) => typeof device.ip_address === "string")
-      .map((device) => ({
-        mac: device.mac,
-        name: device.name,
-        bytes: device.daily_bytes,
-      }));
+    const devices = (summary?.devices ?? []).map((device) => ({
+      id: device.mac,
+      mac: device.mac,
+      mac_address: device.mac,
+      name: device.name,
+      hostname: device.name,
+      ip_address: typeof device.ip_address === "string" ? device.ip_address : "",
+      reachable: typeof device.reachable === "boolean" ? device.reachable : null,
+      first_seen: typeof device.first_seen === "string" ? device.first_seen : null,
+      last_seen: typeof device.last_seen === "string" ? device.last_seen : null,
+      bytes: device.daily_bytes,
+      bytes_total: device.bytes,
+      daily_bytes: device.daily_bytes,
+      received_bytes: device.received_bytes,
+      transmitted_bytes: device.transmitted_bytes,
+      daily_received_bytes: device.daily_received_bytes,
+      daily_transmitted_bytes: device.daily_transmitted_bytes,
+    }));
     const received = (summary?.devices ?? []).reduce(
       (total, device) => total + device.received_bytes,
       0,
@@ -65,6 +76,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       devices,
       alerts: alerts ?? [],
+      source: summary ? "uno-wifi" : null,
       interfaces: [{
         interface: "wlan0",
         received_bytes: received,

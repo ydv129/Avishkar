@@ -8,6 +8,8 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
+  mergeDeviceLists,
+  parseDevices,
   type DeviceInfo,
 } from "./index";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "./_components/design";
@@ -52,16 +54,33 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
       setLoading(true);
       setError(null);
       try {
-        await Promise.all([
+        const [devicePayload, usagePayload] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (!controller.signal.aborted) {
           const time = Date.now();
-          setReports((current) => {
-            localReports = [...current].slice(0, 20);
-            return localReports;
-          });
+          const devices = mergeDeviceLists(
+            parseDevices(devicePayload),
+            parseDevices(usagePayload),
+          );
+          if (devices.length > 0) {
+            const usageRecord = typeof usagePayload === "object"
+              && usagePayload !== null
+              && !Array.isArray(usagePayload)
+              ? usagePayload as Record<string, unknown>
+              : null;
+            const report: ReportItem = {
+              id: time,
+              time,
+              devices,
+              source: usageRecord?.source === "uno-wifi" ? "uno-wifi" : null,
+            };
+            setReports((current) => {
+              localReports = [report, ...current].slice(0, 20);
+              return localReports;
+            });
+          }
           setLastUpdated(time);
           setLoading(false);
         }
@@ -85,6 +104,10 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
       device.macAddress.toLowerCase() === normalizedDeviceId || device.ipAddress === deviceId
     )
     : discoveredDevices;
+  const measuredDevices = visibleDevices.filter((device) => device.bytesTotal !== null);
+  const combinedBytes = measuredDevices.length > 0
+    ? measuredDevices.reduce((total, device) => total + (device.bytesTotal ?? 0), 0)
+    : null;
 
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
@@ -94,7 +117,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
         <Stack.Screen options={{ headerShown: false }} />
         <AppHeader liveStatus={error ? "Disconnected" : latestReport?.source === "uno-wifi" ? "Connected - UNO-NetGuard" : reports.length ? "Connected - Main Network" : "SYNCING"} />
         <View style={styles.titleRow}><AppIcon name="assessment" color={COLORS.gold} size={22} /><Text style={styles.title}>Reports</Text></View>
-        <Text style={styles.subtitle}>Per-device WAN reports from monitor samples, keyed by MAC address.</Text>
+        <Text style={styles.subtitle}>Combined and per-device WAN totals from monitor telemetry, keyed by MAC address.</Text>
         <Text style={styles.subtitle}>Auto refresh: {intervalSeconds}s · Last updated: {lastUpdated === null ? "Waiting for data" : new Date(lastUpdated).toLocaleTimeString()}</Text>
 
         {error ? <ErrorCard title="Reports unavailable" message={error} /> : null}
@@ -116,6 +139,15 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
           <>
             <View style={styles.reportTop}>
               <Text style={styles.reportKicker}>{deviceId ? "INDIVIDUAL DEVICE REPORT" : "PER-DEVICE REPORTS"}</Text>
+            </View>
+            <View style={styles.combinedTotal}>
+              <Text style={styles.combinedTotalText}>
+                COMBINED WAN TOTAL · {visibleDevices.length} {visibleDevices.length === 1 ? "DEVICE" : "DEVICES"}
+              </Text>
+              <Text style={styles.metricValue}>{formatBytes(combinedBytes)}</Text>
+              <Text style={styles.reportTime}>
+                Snapshot: {new Date(latestReport.time).toLocaleString()}
+              </Text>
             </View>
             {visibleDevices.length > 0 ? visibleDevices.map((device) => {
               const identityColor = deviceCategoryColor(device.identity.category);
@@ -142,7 +174,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
                         </Text>
                       </View>
                     )) : (
-                      <Text style={styles.noDeviceUsage}>No data for this device yet.</Text>
+                      <Text style={styles.noDeviceUsage}>Current totals are shown above; no sample history is available yet.</Text>
                     )}
                   </View>
                 </View>
