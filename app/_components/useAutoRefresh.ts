@@ -7,7 +7,7 @@ export const useAutoRefresh = (): {
   refreshKey: number;
   setRefreshInterval: (seconds: RefreshInterval) => Promise<void>;
 } => {
-  const [intervalSeconds, setIntervalSeconds] = useState(30);
+  const [intervalSeconds, setIntervalSeconds] = useState(180);
   const [refreshKey, setRefreshKey] = useState(0);
   const setRefreshInterval = useCallback(async (seconds: RefreshInterval): Promise<void> => {
     await saveRefreshInterval(seconds);

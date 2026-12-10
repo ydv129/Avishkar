@@ -2,14 +2,14 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 export const REFRESH_INTERVAL_KEY = "netguard.refresh.interval.v1";
 export const DEVICE_NAMES_KEY = "netguard.device.names.v1";
-export const REFRESH_INTERVALS = [5, 10, 30, 60] as const;
+export const REFRESH_INTERVALS = [5, 10, 30, 60, 180] as const;
 export type RefreshInterval = (typeof REFRESH_INTERVALS)[number];
 export type DeviceNameOverrides = Record<string, string>;
 
 export const readRefreshInterval = async (): Promise<RefreshInterval> => {
   const stored = await AsyncStorage.getItem(REFRESH_INTERVAL_KEY);
   const seconds = Number(stored);
-  return REFRESH_INTERVALS.find((option) => option === seconds) ?? 30;
+  return REFRESH_INTERVALS.find((option) => option === seconds) ?? 180;
 };
 
 export const normalizeDeviceNameKey = (macAddress: string): string => macAddress.trim().toLowerCase();

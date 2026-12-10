@@ -8,6 +8,7 @@ from urllib.error import URLError
 
 from spike_detector import (
     COOLDOWN_S,
+    CONTROL_POLL_INTERVAL_S,
     DISCOVERY_START_S,
     MANAGED_WINDOW_S,
     MONITOR_BATCH_WRITE_INTERVAL_S,
@@ -216,7 +217,7 @@ class RuntimeWindowTests(unittest.TestCase):
         self.assertEqual(writes[0]["devices"][0]["bytes"], 500)
         self.assertEqual(writes[-1]["devices"], [])
 
-    def test_managed_phases_discover_then_upload_and_poll_control(self) -> None:
+    def test_managed_phases_discover_and_upload_without_extra_control_polls(self) -> None:
         clock = [0.0]
         events: list[tuple[str, float]] = []
 
@@ -232,14 +233,14 @@ class RuntimeWindowTests(unittest.TestCase):
             delivered = _managed_window(MANAGED_WINDOW_S, lambda: record_event("upload") or True)
 
         self.assertTrue(delivered)
+        self.assertEqual(CONTROL_POLL_INTERVAL_S, 180)
         self.assertEqual(events[0], ("discover", DISCOVERY_START_S))
         self.assertEqual(events[1], ("upload", UPLOAD_CONTROL_START_S))
-        self.assertEqual(events[2], ("control", UPLOAD_CONTROL_START_S))
-        self.assertEqual(events[-1], ("control", MANAGED_WINDOW_S))
+        self.assertNotIn(("control", 0.0), events)
 
     def test_stopped_managed_mode_returns_when_start_is_observed(self) -> None:
         clock = [0.0]
-        statuses = iter((("STOP", None), ("START", None)))
+        statuses = iter((("START", None),))
 
         with (
             patch("spike_detector.time.monotonic", side_effect=lambda: clock[0]),
@@ -248,13 +249,13 @@ class RuntimeWindowTests(unittest.TestCase):
             patch("spike_detector._scan_shared_devices"),
         ):
             delivered = _managed_window(
-                MANAGED_WINDOW_S,
+                CONTROL_POLL_INTERVAL_S,
                 lambda: False,
                 wait_for_start=True,
             )
 
         self.assertFalse(delivered)
-        self.assertEqual(clock[0], 5.0)
+        self.assertEqual(clock[0], CONTROL_POLL_INTERVAL_S)
 
     def test_monitor_switch_disables_network_manager_before_changing_type(self) -> None:
         calls: list[tuple[str, ...]] = []

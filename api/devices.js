@@ -1,6 +1,5 @@
-import { get } from "@vercel/blob";
+import { getNeon } from "../src/server/neon.js";
 
-const USAGE_SUMMARY_PATH = "netguard/usage-summary.json";
 const DEVICE_ONLINE_WINDOW_MS = 3 * 60 * 1000;
 
 function cors(res) {
@@ -9,11 +8,15 @@ function cors(res) {
   res.setHeader("Access-Control-Allow-Headers", "x-api-key, Content-Type");
 }
 
-function blobStorageConfigured() {
+function isAuthorized(req) {
   return Boolean(
-    process.env.BLOB_READ_WRITE_TOKEN
-    || (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
+    process.env.NETGUARD_API_KEY
+    && req.headers["x-api-key"] === process.env.NETGUARD_API_KEY,
   );
+}
+
+function asIsoString(value) {
+  return value == null ? null : new Date(value).toISOString();
 }
 
 export default async function handler(req, res) {
@@ -23,27 +26,22 @@ export default async function handler(req, res) {
   if (!process.env.NETGUARD_API_KEY) {
     return res.status(503).json({ error: "API authentication is not configured" });
   }
-  if (req.headers["x-api-key"] !== process.env.NETGUARD_API_KEY) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-  if (!blobStorageConfigured()) {
-    return res.status(503).json({ error: "Private Blob storage is not configured" });
+  if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
+  if (!process.env.DATABASE_URL) {
+    return res.status(503).json({ error: "DATABASE_URL is not configured" });
   }
 
   try {
-    const result = await get(USAGE_SUMMARY_PATH, { access: "private", useCache: false });
-    if (!result) return res.status(200).json({ devices: [] });
-    if (result.statusCode !== 200 || !result.stream) {
-      return res.status(502).json({ error: "Wi-Fi device data could not be read" });
-    }
-    const summary = await new Response(result.stream).json();
-    if (typeof summary !== "object" || summary === null || !Array.isArray(summary.devices)) {
-      return res.status(502).json({ error: "Stored Wi-Fi device data is invalid" });
-    }
+    const sql = getNeon();
+    const rows = await sql`
+      SELECT mac, name, ip_address, reachable, first_seen, last_seen
+      FROM devices
+      ORDER BY mac
+    `;
     const now = Date.now();
     return res.status(200).json({
-      devices: summary.devices.map((device) => {
-        const lastSeen = typeof device.last_seen === "string" ? device.last_seen : null;
+      devices: rows.map((device) => {
+        const lastSeen = asIsoString(device.last_seen);
         const lastSeenAt = lastSeen === null ? Number.NaN : Date.parse(lastSeen);
         const age = now - lastSeenAt;
         const recentlySeen = Number.isFinite(age) && age >= -30_000 && age <= DEVICE_ONLINE_WINDOW_MS;
@@ -53,11 +51,11 @@ export default async function handler(req, res) {
           mac_address: device.mac,
           name: device.name,
           hostname: device.name,
-          ip_address: typeof device.ip_address === "string" ? device.ip_address : "",
+          ip_address: device.ip_address ?? "",
           reachable: typeof device.reachable === "boolean"
             ? device.reachable && recentlySeen
             : null,
-          first_seen: typeof device.first_seen === "string" ? device.first_seen : null,
+          first_seen: asIsoString(device.first_seen),
           last_seen: lastSeen,
         };
       }),

@@ -20,7 +20,8 @@ SPIKE_LIMIT_BYTES = 10 * 1024 * 1024
 COOLDOWN_S = 60
 MONITOR_WINDOW_S = 120
 MANAGED_WINDOW_S = 60
-CONTROL_POLL_INTERVAL_S = 5
+CONTROL_POLL_INTERVAL_S = MONITOR_WINDOW_S + MANAGED_WINDOW_S
+RETRY_INTERVAL_S = 5
 MONITOR_BATCH_WRITE_INTERVAL_S = 5
 DISCOVERY_START_S = 15
 UPLOAD_CONTROL_START_S = 35
@@ -332,7 +333,7 @@ def _managed_window(
     deadline = started + duration
     discovery_at = min(started + DISCOVERY_START_S, deadline)
     upload_at = min(started + UPLOAD_CONTROL_START_S, deadline)
-    next_control_check = started if wait_for_start else upload_at
+    next_control_check = started + CONTROL_POLL_INTERVAL_S
     discovered = False
     delivered = False
     while True:
@@ -402,7 +403,7 @@ def main() -> None:
             _ensure_managed_wifi()
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             print(f"[monitor] unable to enter managed Wi-Fi: {error}", flush=True)
-            time.sleep(CONTROL_POLL_INTERVAL_S)
+            time.sleep(RETRY_INTERVAL_S)
             continue
         break
 
@@ -411,7 +412,7 @@ def main() -> None:
         _handle_control_status(status, observed_status)
         if status == "STOP":
             print("[monitor] STOPPED via App - staying in managed mode", flush=True)
-            _managed_window(MANAGED_WINDOW_S, flush_pending, wait_for_start=True)
+            _managed_window(CONTROL_POLL_INTERVAL_S, flush_pending, wait_for_start=True)
             continue
         if status != "START":
             time.sleep(CONTROL_POLL_INTERVAL_S)
@@ -430,7 +431,7 @@ def main() -> None:
                         f"[monitor] managed Wi-Fi reconnect failed: {reconnect_error}",
                         flush=True,
                     )
-                    time.sleep(CONTROL_POLL_INTERVAL_S)
+                    time.sleep(RETRY_INTERVAL_S)
             continue
         if payload is None:
             _managed_window(MANAGED_WINDOW_S, flush_pending)

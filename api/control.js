@@ -1,6 +1,4 @@
-import { get, put } from "@vercel/blob";
-
-const CONTROL_PATH = "control.json";
+import { getNeon } from "../src/server/neon.js";
 
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -8,79 +6,16 @@ function cors(res) {
   res.setHeader("Access-Control-Allow-Headers", "x-api-key, Content-Type");
 }
 
-function blobStorageConfigured() {
-  return Boolean(
-    process.env.BLOB_READ_WRITE_TOKEN
-    || (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
-  );
-}
-
 function isStatus(value) {
   return value === "START" || value === "STOP";
 }
 
-function isControlRecord(value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  return isStatus(value.status)
-    && (value.updatedAt === undefined || typeof value.updatedAt === "string")
-    && (value.observedStatus === undefined || value.observedStatus === null || isStatus(value.observedStatus))
-    && (value.observedAt === undefined || value.observedAt === null || typeof value.observedAt === "string");
+function toDatabaseStatus(status) {
+  return status === "STOP" ? "STOPPED" : "START";
 }
 
-async function readControl() {
-  let result;
-  try {
-    result = await get(CONTROL_PATH, { access: "private", useCache: false });
-  } catch (error) {
-    if (
-      typeof error === "object"
-      && error !== null
-      && (
-        error.name === "BlobNotFound"
-        || error.name === "BlobNotFoundError"
-        || error.code === "NOT_FOUND"
-        || error.code === "BlobNotFound"
-        || error.code === "BlobNotFoundError"
-        || error.code === "BLOB_NOT_FOUND"
-        || error.status === 404
-        || error.statusCode === 404
-        || (
-          typeof error.message === "string"
-          && (
-            error.message.toLowerCase().includes("not found")
-            || error.message.toLowerCase().includes("no such")
-          )
-        )
-      )
-    ) {
-      return null;
-    }
-    throw error;
-  }
-  if (!result) return null;
-  if (result.statusCode === 404) return null;
-  if (result.statusCode !== 200 || !result.stream) {
-    throw new Error("Control data could not be read");
-  }
-  let value;
-  try {
-    const text = await new Response(result.stream).text();
-    value = JSON.parse(text);
-  } catch (error) {
-    throw new Error("Stored control data has an invalid format", { cause: error });
-  }
-  if (!isControlRecord(value)) throw new Error("Stored control data has an invalid format");
-  return value;
-}
-
-async function writeControl(control) {
-  await put(CONTROL_PATH, JSON.stringify(control), {
-    access: "private",
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 0,
-  });
+function toApiStatus(status) {
+  return status === "STOPPED" ? "STOP" : "START";
 }
 
 function isAuthorized(req) {
@@ -88,6 +23,25 @@ function isAuthorized(req) {
     process.env.NETGUARD_API_KEY
     && req.headers["x-api-key"] === process.env.NETGUARD_API_KEY,
   );
+}
+
+function formatControl(row) {
+  return {
+    status: toApiStatus(row.status),
+    ...(row.updated_at ? { updatedAt: new Date(row.updated_at).toISOString() } : {}),
+    observedStatus: row.observed_status ? toApiStatus(row.observed_status) : null,
+    observedAt: row.observed_at ? new Date(row.observed_at).toISOString() : null,
+  };
+}
+
+async function readControl(sql) {
+  const rows = await sql`
+    SELECT status, updated_at, observed_status, observed_at
+    FROM control
+    WHERE id = 1
+    LIMIT 1
+  `;
+  return rows[0] ?? null;
 }
 
 export default async function handler(req, res) {
@@ -98,13 +52,14 @@ export default async function handler(req, res) {
       return res.status(405).json({ error: "Method not allowed" });
     }
     if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
-    if (!blobStorageConfigured()) {
-      return res.status(503).json({ error: "Private Blob storage is not configured" });
+    if (!process.env.DATABASE_URL) {
+      return res.status(503).json({ error: "DATABASE_URL is not configured" });
     }
 
-    const current = await readControl();
+    const sql = getNeon();
+    const current = await readControl(sql);
     if (req.method === "GET") {
-      return res.status(200).json(current ?? { status: "START" });
+      return res.status(200).json(current ? formatControl(current) : { status: "START" });
     }
 
     if (typeof req.body !== "object" || req.body === null || Array.isArray(req.body)) {
@@ -119,32 +74,56 @@ export default async function handler(req, res) {
       if (body.observedStatus !== null && !isStatus(body.observedStatus)) {
         return res.status(400).json({ error: "observedStatus must be START, STOP, or null" });
       }
-      const desired = current?.status ?? "START";
+
+      const currentStatus = current?.status ?? "START";
+      if (body.observedStatus === null) {
+        const observedToClear = toDatabaseStatus(body.status);
+        if (current?.observed_status !== observedToClear) {
+          return res.status(409).json({ error: "Observed status does not match the stored status" });
+        }
+        const rows = await sql`
+          UPDATE control
+          SET observed_status = NULL, observed_at = NULL
+          WHERE id = 1 AND observed_status = ${observedToClear}
+          RETURNING status, updated_at, observed_status, observed_at
+        `;
+        return rows[0]
+          ? res.status(200).json(formatControl(rows[0]))
+          : res.status(409).json({ error: "Control state changed while acknowledging status" });
+      }
+
+      const observedStatus = toDatabaseStatus(body.observedStatus);
       if (
-        body.status !== desired
-        || (body.observedStatus !== null && body.observedStatus !== desired)
+        toDatabaseStatus(body.status) !== currentStatus
+        || observedStatus !== currentStatus
       ) {
         return res.status(409).json({ error: "Observed status does not match requested status" });
       }
       const now = new Date().toISOString();
-      const acknowledged = {
-        status: desired,
-        updatedAt: current?.updatedAt ?? now,
-        observedStatus: body.observedStatus,
-        observedAt: body.observedStatus === null ? null : now,
-      };
-      await writeControl(acknowledged);
-      return res.status(200).json(acknowledged);
+      const rows = await sql`
+        UPDATE control
+        SET observed_status = ${observedStatus}, observed_at = ${now}::timestamptz
+        WHERE id = 1 AND status = ${currentStatus}
+        RETURNING status, updated_at, observed_status, observed_at
+      `;
+      return rows[0]
+        ? res.status(200).json(formatControl(rows[0]))
+        : res.status(409).json({ error: "Control state changed while acknowledging status" });
     }
 
-    const saved = {
-      status: body.status,
-      updatedAt: new Date().toISOString(),
-      observedStatus: null,
-      observedAt: null,
-    };
-    await writeControl(saved);
-    return res.status(200).json(saved);
+    const databaseStatus = toDatabaseStatus(body.status);
+    const now = new Date().toISOString();
+    const rows = await sql`
+      INSERT INTO control (id, status, updated_at, observed_status, observed_at)
+      VALUES (1, ${databaseStatus}, ${now}::timestamptz, NULL, NULL)
+      ON CONFLICT (id) DO UPDATE SET
+        status = EXCLUDED.status,
+        updated_at = EXCLUDED.updated_at,
+        observed_status = NULL,
+        observed_at = NULL
+      RETURNING status, updated_at, observed_status, observed_at
+    `;
+    return res.status(200).json(formatControl(rows[0]));
   } catch (error) {
     console.error("[control] Control state request failed", error);
     return res.status(502).json({ error: "Control state is unavailable" });

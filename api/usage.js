@@ -1,7 +1,4 @@
-import { get } from "@vercel/blob";
-
-const USAGE_SUMMARY_PATH = "netguard/usage-summary.json";
-const ALERTS_LOG_PATH = "netguard/alerts-log.json";
+import { getNeon } from "../src/server/neon.js";
 
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -9,22 +6,23 @@ function cors(res) {
   res.setHeader("Access-Control-Allow-Headers", "x-api-key, Content-Type");
 }
 
-function blobStorageConfigured() {
+function isAuthorized(req) {
   return Boolean(
-    process.env.BLOB_READ_WRITE_TOKEN
-    || (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
+    process.env.NETGUARD_API_KEY
+    && req.headers["x-api-key"] === process.env.NETGUARD_API_KEY,
   );
 }
 
-async function readJson(path, validate) {
-  const result = await get(path, { access: "private", useCache: false });
-  if (!result) return null;
-  if (result.statusCode !== 200 || !result.stream) {
-    throw new Error(`Private Blob object ${path} could not be read`);
+function safeNumber(value, field) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 0) {
+    throw new Error(`Stored ${field} is outside the safe integer range`);
   }
-  const body = await new Response(result.stream).json();
-  if (!validate(body)) throw new Error(`Private Blob object ${path} has an invalid format`);
-  return body;
+  return number;
+}
+
+function asIsoString(value) {
+  return value == null ? null : new Date(value).toISOString();
 }
 
 export default async function handler(req, res) {
@@ -34,49 +32,67 @@ export default async function handler(req, res) {
   if (!process.env.NETGUARD_API_KEY) {
     return res.status(503).json({ error: "API authentication is not configured" });
   }
-  if (req.headers["x-api-key"] !== process.env.NETGUARD_API_KEY) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-  if (!blobStorageConfigured()) {
-    return res.status(503).json({ error: "Private Blob storage is not configured" });
+  if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
+  if (!process.env.DATABASE_URL) {
+    return res.status(503).json({ error: "DATABASE_URL is not configured" });
   }
 
   try {
-    const summary = await readJson(
-      USAGE_SUMMARY_PATH,
-      (value) => typeof value === "object" && value !== null && Array.isArray(value.devices),
-    );
-    const alerts = await readJson(ALERTS_LOG_PATH, Array.isArray);
-    const devices = (summary?.devices ?? []).map((device) => ({
+    const sql = getNeon();
+    const [deviceRows, alertRows] = await Promise.all([
+      sql`
+        SELECT
+          mac, name, ip_address, reachable, first_seen, last_seen,
+          bytes, received_bytes, transmitted_bytes,
+          daily_bytes, daily_received_bytes, daily_transmitted_bytes
+        FROM devices
+        ORDER BY mac
+      `,
+      sql`
+        SELECT id, event_type, mac, name, bytes, "at", push_delivered
+        FROM alerts
+        ORDER BY "at" DESC
+      `,
+    ]);
+    const devices = deviceRows.map((device) => ({
       id: device.mac,
       mac: device.mac,
       mac_address: device.mac,
       name: device.name,
       hostname: device.name,
-      ip_address: typeof device.ip_address === "string" ? device.ip_address : "",
+      ip_address: device.ip_address ?? "",
       reachable: typeof device.reachable === "boolean" ? device.reachable : null,
-      first_seen: typeof device.first_seen === "string" ? device.first_seen : null,
-      last_seen: typeof device.last_seen === "string" ? device.last_seen : null,
-      bytes: device.daily_bytes,
-      bytes_total: device.bytes,
-      daily_bytes: device.daily_bytes,
-      received_bytes: device.received_bytes,
-      transmitted_bytes: device.transmitted_bytes,
-      daily_received_bytes: device.daily_received_bytes,
-      daily_transmitted_bytes: device.daily_transmitted_bytes,
+      first_seen: asIsoString(device.first_seen),
+      last_seen: asIsoString(device.last_seen),
+      bytes: safeNumber(device.daily_bytes, "daily bytes"),
+      bytes_total: safeNumber(device.bytes, "total bytes"),
+      daily_bytes: safeNumber(device.daily_bytes, "daily bytes"),
+      received_bytes: safeNumber(device.received_bytes, "received bytes"),
+      transmitted_bytes: safeNumber(device.transmitted_bytes, "transmitted bytes"),
+      daily_received_bytes: safeNumber(device.daily_received_bytes, "daily received bytes"),
+      daily_transmitted_bytes: safeNumber(device.daily_transmitted_bytes, "daily transmitted bytes"),
     }));
-    const received = (summary?.devices ?? []).reduce(
-      (total, device) => total + device.received_bytes,
-      0,
+    const received = safeNumber(
+      devices.reduce((total, device) => total + device.received_bytes, 0),
+      "combined received bytes",
     );
-    const transmitted = (summary?.devices ?? []).reduce(
-      (total, device) => total + device.transmitted_bytes,
-      0,
+    const transmitted = safeNumber(
+      devices.reduce((total, device) => total + device.transmitted_bytes, 0),
+      "combined transmitted bytes",
     );
+    const alerts = alertRows.map((alert) => ({
+      id: alert.id,
+      event_type: alert.event_type,
+      mac: alert.mac,
+      name: alert.name,
+      bytes: safeNumber(alert.bytes, "alert bytes"),
+      at: asIsoString(alert.at),
+      push_delivered: alert.push_delivered,
+    }));
     return res.status(200).json({
       devices,
-      alerts: alerts ?? [],
-      source: summary ? "uno-wifi" : null,
+      alerts,
+      source: deviceRows.length > 0 ? "uno-wifi" : null,
       interfaces: [{
         interface: "wlan0",
         received_bytes: received,

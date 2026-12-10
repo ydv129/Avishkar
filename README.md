@@ -21,7 +21,7 @@ The Stage 5 instructions also refer to `src/mobile/app/`; the active app in this
 | 1 · Wi-Fi monitoring | Mode 1 router and monitor containers create the Uno Q access point, discover DHCP/ARP clients, and count per-device WAN traffic. Hardware and WAN-interface validation are still required. |
 | 2 · Reports and signing | Not complete end-to-end. The active Reports screen shows recent in-memory snapshots and labels them unsigned; signature generation and verification are not wired through that screen. |
 | 3 · SIM monitoring | Future scope. This build does not collect real SIM usage. The screen only offers manual Android mobile-data settings; mobile data is never disabled automatically. |
-| 4 · Vercel API | Device telemetry is authenticated and stored in private Vercel Blob storage. Configure the app and ingestion keys plus Blob storage before use. |
+| 4 · Vercel API | Device telemetry, alerts, and monitor control state use Neon Postgres. Configure the app and ingestion keys plus `DATABASE_URL` before use. |
 | 5 · Mobile app | The active Expo app includes dashboard, graph, reports, status, settings, and usage-alert screens. Native notification/background behavior still needs validation on real Android/iOS builds. |
 
 Signed GitHub integrity recovery is not configured. The self-healing endpoint reports that state explicitly; it does not pull, replace, or execute source code.
@@ -61,10 +61,15 @@ Before deploying, configure these server-side variables in the Vercel project se
 ```text
 NETGUARD_API_KEY=<app-client-api-key>
 NETGUARD_INGEST_API_KEY=<separate-router-ingestion-key>
-BLOB_READ_WRITE_TOKEN=<private-vercel-blob-store-token>
+DATABASE_URL=<neon-postgres-connection-string>
+BLOB_READ_WRITE_TOKEN=<private-vercel-blob-store-token-for-push-tokens-only>
 ```
 
-`EXPO_PUBLIC_NETGUARD_API_KEY` in the app must match `NETGUARD_API_KEY`. The Uno monitor's `NETGUARD_INGEST_API_KEY` must match the separate ingestion key configured in Vercel; keep it separate from the app key. Do not put either server-side key or the Blob token in the mobile app. The Vercel Blob store must be created and attached to the project before telemetry can be persisted.
+Run [`src/server/neon-schema.sql`](./src/server/neon-schema.sql) in the Neon SQL Editor before deploying. Use Neon’s pooled connection string for `DATABASE_URL`. Wi-Fi telemetry, device discovery, alerts, and monitor control state use Neon; Blob is optional and is only used for push-token storage. Existing Blob telemetry is not imported automatically, so the Neon tables start with new data.
+
+`EXPO_PUBLIC_NETGUARD_API_KEY` in the app must match `NETGUARD_API_KEY`. The Uno monitor's `NETGUARD_INGEST_API_KEY` must match the separate ingestion key configured in Vercel; keep it separate from the app key. Do not put `DATABASE_URL`, either server-side key, or the Blob token in the mobile app.
+
+The Uno and app monitor-control checks run every 3 minutes; monitor START/STOP changes may take up to 3 minutes to be observed. App data auto-refresh defaults to 3 minutes and remains adjustable in Settings.
 
 To deploy manually from this repository, first authenticate and link it to the correct Vercel project, then deploy production:
 
@@ -119,7 +124,7 @@ The active routes include `/`, `/graph`, `/reports`, `/status`, `/settings`, `/a
 
 ## Usage measurements and alerts
 
-Router telemetry reports cumulative per-MAC WAN counters, daily deltas, live rates, and DHCP/association status. Vercel Blob retains the latest 20 samples per device so the app's graphs and reports survive serverless requests. If router telemetry or durable Blob storage is unavailable, the API reports an error or explicitly marks legacy discovery-only data; it does not invent traffic totals.
+Router telemetry reports cumulative per-MAC WAN counters, daily deltas, and DHCP/association status. Neon stores device counters, discovery presence, event IDs, alerts, and monitor control state across serverless requests. The Reports screen builds recent snapshots in memory from the Neon-backed APIs; it does not store a separate report history. If the database is unavailable, the API reports an error; it does not invent traffic totals.
 
 The Uno monitor alerts once per device when measured daily WAN usage reaches 2 GiB and can notify through the Uno display and optional Telegram. The app warns from 1.5 GiB and marks the 2 GiB threshold as reached. It also retains its existing locally stored hourly, daily, and weekly Uno-interface caps and anomaly reminders; these remain separate from router per-device limits.
 

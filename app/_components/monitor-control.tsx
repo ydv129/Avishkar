@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { COLORS } from "./design";
 
@@ -96,9 +96,14 @@ const controlErrorText = (error: unknown): string =>
 
 export function MonitorControl() {
   const [phase, setPhase] = useState<ControlPhase>("CHECKING");
+  const phaseRef = useRef(phase);
   const [error, setError] = useState<string | null>(null);
   const [cycleStartedAt, setCycleStartedAt] = useState<number | null>(null);
   const [stopElapsedSeconds, setStopElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
 
   useEffect(() => {
     if (!["STOPPING", "WAITING"].includes(phase) || cycleStartedAt === null) return;
@@ -110,8 +115,9 @@ export function MonitorControl() {
     return () => clearInterval(timer);
   }, [cycleStartedAt, phase]);
 
+  const shouldPoll = ["CHECKING", "STOPPING", "WAITING", "STARTING"].includes(phase);
   useEffect(() => {
-    if (!["CHECKING", "STOPPING", "WAITING", "STARTING"].includes(phase)) return;
+    if (!shouldPoll) return;
     let active = true;
     let busy = false;
 
@@ -121,9 +127,10 @@ export function MonitorControl() {
       try {
         const control = parseControlResponse(await requestControlApi("/api/control", "GET"));
         if (!active) return;
+        const currentPhase = phaseRef.current;
         setError(null);
 
-        if (phase === "CHECKING") {
+        if (currentPhase === "CHECKING") {
           if (control.status === "START") {
             setPhase("RUNNING");
           } else if (control.observedStatus === "STOP") {
@@ -137,7 +144,7 @@ export function MonitorControl() {
           return;
         }
 
-        if (phase === "STARTING") {
+        if (currentPhase === "STARTING") {
           if (control.status === "START") setPhase("RUNNING");
           return;
         }
@@ -150,7 +157,7 @@ export function MonitorControl() {
         }
       } catch (caught) {
         if (active) {
-          if (phase === "STOPPING" || phase === "WAITING") setError(null);
+          if (phaseRef.current === "STOPPING" || phaseRef.current === "WAITING") setError(null);
           else setError(controlErrorText(caught));
         }
       } finally {
@@ -159,12 +166,12 @@ export function MonitorControl() {
     };
 
     void poll();
-    const interval = setInterval(() => void poll(), 5000);
+    const interval = setInterval(() => void poll(), 180_000);
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, [cycleStartedAt, phase]);
+  }, [cycleStartedAt, shouldPoll]);
 
   const changeStatus = async (status: RequestedStatus): Promise<void> => {
     setError(null);

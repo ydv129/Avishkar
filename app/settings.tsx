@@ -6,7 +6,13 @@ import { permissionService } from "../src/mobile/services/permissionService";
 import { AppHeader, AppIcon, COLORS, ErrorCard } from "./_components/design";
 import { MonitorControl } from "./_components/monitor-control";
 import { parseDevices, fetchJson, type DeviceInfo } from "./index";
-import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName, REFRESH_INTERVALS } from "./_components/preferences";
+import {
+  normalizeDeviceNameKey,
+  readDeviceNames,
+  saveDeviceName,
+  REFRESH_INTERVALS,
+  type RefreshInterval,
+} from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 
 type SettingsData = {
@@ -30,7 +36,7 @@ function SettingsView({
 }: {
   refreshKey: number;
   intervalSeconds: number;
-  setRefreshInterval: (seconds: 5 | 10 | 30 | 60) => Promise<void>;
+  setRefreshInterval: (seconds: RefreshInterval) => Promise<void>;
 }) {
   const [settings, setSettings] = useState<SettingsData>({ routerOnline: false });
   const [devices, setDevices] = useState<ReadonlyArray<DeviceInfo>>([]);
