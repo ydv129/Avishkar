@@ -91,8 +91,8 @@ const parseControlResponse = (value: unknown): ControlResponse => {
 
 const controlErrorText = (error: unknown): string =>
   error instanceof ControlError && error.status === 401
-    ? "Key galat hai, .env check karo"
-    : "Vercel not reachable, try again";
+    ? "The API key is incorrect. Check your app configuration."
+    : "Vercel is unreachable. Please try again.";
 
 export function MonitorControl() {
   const [phase, setPhase] = useState<ControlPhase>("CHECKING");
@@ -186,9 +186,9 @@ export function MonitorControl() {
 
   const disabled = phase === "CHECKING" || phase === "STOPPING" || phase === "WAITING" || phase === "STARTING";
   const buttonText = phase === "RUNNING"
-    ? "STOP - Monitor chal raha hai"
+    ? "STOP MONITORING"
     : phase === "STOPPED"
-      ? "START - Monitor band hai, SSH kar sakte ho"
+      ? "START MONITORING"
       : phase === "STOPPING"
         ? `Stopping... ${Math.max(0, 30 - stopElapsedSeconds)}s left`
         : phase === "WAITING"
@@ -197,9 +197,9 @@ export function MonitorControl() {
             ? "Starting monitor..."
             : "Checking monitor status...";
   const subText = phase === "RUNNING"
-    ? "SSH band hai, monitor chal raha hai"
+    ? "Monitoring is running. SSH access is unavailable."
     : phase === "STOPPED"
-      ? "STOP ho gaya - Ab SSH kar sakte ho"
+      ? "Monitoring is stopped. SSH access is available."
       : phase === "STOPPING"
         ? "Uno will check in the next 3 min window. Keep hotspot ON."
         : phase === "WAITING"
@@ -230,7 +230,7 @@ export function MonitorControl() {
       <Text style={styles.monitorControlSubText}>{subText}</Text>
       {phase === "STOPPED" ? (
         <View style={styles.monitorControlSafe}>
-          <Text style={styles.monitorControlSafeText}>STOP ho gaya - Ab SSH kar sakte ho</Text>
+          <Text style={styles.monitorControlSafeText}>Monitoring stopped. You can connect over SSH.</Text>
         </View>
       ) : null}
       {error ? <Text style={styles.monitorControlError}>{error}</Text> : null}
