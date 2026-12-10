@@ -87,7 +87,7 @@ git commit -m "Finalize NetGuard usage monitoring"
 git push origin main
 ```
 
-Verify with an authenticated `GET` request to `https://avishkarsms.vercel.app/api/status` and `https://avishkarsms.vercel.app/api/usage`. A successful status response and real interface counters confirm the gateway connection; do not treat an unauthenticated 401 as a successful data check.
+Verify with an authenticated `GET` request to `https://avishkarsms1.vercel.app/api/status` and `https://avishkarsms1.vercel.app/api/usage`. A successful status response and real interface counters confirm the gateway connection; do not treat an unauthenticated 401 as a successful data check.
 
 ## Configure and run Mode 1 on Uno Q
 

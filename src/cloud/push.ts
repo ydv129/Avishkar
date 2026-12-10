@@ -9,7 +9,7 @@ const isTokenList = (value: unknown): value is ExpoPushToken[] =>
 export const readPushTokens = async (): Promise<ExpoPushToken[]> => {
   const sql = getNeon();
   const rows = await sql`SELECT token FROM push_tokens ORDER BY token`;
-  const tokens: unknown = rows.map((row) => row.token);
+  const tokens: unknown = rows.map((row: { token: unknown }) => row.token);
   if (!isTokenList(tokens)) throw new Error("Stored push tokens have an invalid format");
   return tokens;
 };

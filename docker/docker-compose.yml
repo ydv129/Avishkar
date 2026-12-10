@@ -12,8 +12,9 @@ services:
     pid: host
     environment:
       - PYTHONUNBUFFERED=1
-      - NETGUARD_API_BASE_URL=${EXPO_PUBLIC_API_BASE_URL:-https://avishkarsms.vercel.app}
+      - EXPO_PUBLIC_API_BASE_URL=${EXPO_PUBLIC_API_BASE_URL:-https://avishkarsms1.vercel.app}
       - NETGUARD_API_KEY=${EXPO_PUBLIC_NETGUARD_API_KEY:?EXPO_PUBLIC_NETGUARD_API_KEY must be configured}
+      - NETGUARD_INGEST_API_KEY=${NETGUARD_INGEST_API_KEY:?NETGUARD_INGEST_API_KEY must be configured}
       - WIFI_SCAN_INTERVAL_SECONDS=${WIFI_SCAN_INTERVAL_SECONDS:-30}
     volumes:
       - ../vault:/app/vault:ro
