@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import types
 import unittest
@@ -19,6 +20,7 @@ from spike_detector import (
     _managed_window,
     _scan_shared_devices,
     capture_window,
+    enter_monitor_mode,
 )
 
 
@@ -100,8 +102,16 @@ class ControlStatusTests(unittest.TestCase):
             self.assertEqual(_control_url(), "https://netguard.example/api/control")
 
     @patch("spike_detector._control_request", side_effect=URLError("offline"))
-    def test_control_failure_does_not_default_to_start(self, _request: object) -> None:
+    @patch("builtins.print")
+    def test_control_failure_does_not_default_to_start_or_claim_managed_mode(
+        self,
+        print_result: object,
+        _request: object,
+    ) -> None:
         self.assertEqual(_get_control_status(), (None, None))
+        logged = "\n".join(str(call.args[0]) for call in print_result.call_args_list)
+        self.assertIn("status unavailable", logged)
+        self.assertNotIn("remaining in managed mode", logged)
 
 
 class SharedModeDiscoveryTests(unittest.TestCase):
@@ -163,7 +173,7 @@ class RuntimeWindowTests(unittest.TestCase):
 
         with (
             patch.dict(sys.modules, {"scapy": scapy_module, "scapy.all": scapy_all}),
-            patch("spike_detector.enter_monitor_mode"),
+            patch("spike_detector.enter_monitor_mode", return_value=True),
             patch("spike_detector.leave_monitor_mode", side_effect=lambda: order.append("managed")),
             patch("spike_detector._record_packet", return_value=False),
             patch("spike_detector.time.monotonic", side_effect=(0.0, 0.0, 0.0, 120.0, 120.0)),
@@ -195,7 +205,7 @@ class RuntimeWindowTests(unittest.TestCase):
         scapy_all.sniff = sniff
         with (
             patch.dict(sys.modules, {"scapy": scapy_module, "scapy.all": scapy_all}),
-            patch("spike_detector.enter_monitor_mode"),
+            patch("spike_detector.enter_monitor_mode", return_value=True),
             patch("spike_detector.leave_monitor_mode"),
             patch("spike_detector._record_packet", side_effect=record_packet),
             patch("spike_detector.time.monotonic", side_effect=lambda: clock[0]),
@@ -246,26 +256,150 @@ class RuntimeWindowTests(unittest.TestCase):
         self.assertFalse(delivered)
         self.assertEqual(clock[0], 5.0)
 
+    def test_monitor_switch_disables_network_manager_before_changing_type(self) -> None:
+        calls: list[tuple[str, ...]] = []
+        mode = {"value": "managed"}
+
+        def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args == ("iw", "dev", "wlan0", "info"):
+                return subprocess.CompletedProcess(args, 0, f"type {mode['value']}\n", "")
+            if args == ("iw", "dev", "wlan0", "set", "type", "monitor"):
+                mode["value"] = "monitor"
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with (
+            patch("spike_detector._connected_frequency", return_value="2412"),
+            patch("spike_detector._run", side_effect=run),
+        ):
+            self.assertTrue(enter_monitor_mode())
+
+        expected = [
+            ("nmcli", "device", "set", "wlan0", "managed", "no"),
+            ("nmcli", "device", "disconnect", "wlan0"),
+            ("ip", "link", "set", "wlan0", "down"),
+            ("iw", "dev", "wlan0", "set", "type", "monitor"),
+            ("ip", "link", "set", "wlan0", "up"),
+            ("iw", "dev", "wlan0", "set", "freq", "2412"),
+        ]
+        ordered_calls = [call for call in calls if call in expected]
+        self.assertEqual(ordered_calls, expected)
+
+    def test_monitor_switch_skips_type_change_when_already_monitor(self) -> None:
+        calls: list[tuple[str, ...]] = []
+
+        def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args == ("iw", "dev", "wlan0", "info"):
+                return subprocess.CompletedProcess(args, 0, "type monitor\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with (
+            patch("spike_detector._connected_frequency") as connected_frequency,
+            patch("spike_detector._run", side_effect=run),
+        ):
+            self.assertTrue(enter_monitor_mode())
+
+        connected_frequency.assert_not_called()
+        self.assertNotIn(("iw", "dev", "wlan0", "set", "type", "monitor"), calls)
+
+    @patch("spike_detector.time.sleep")
+    def test_monitor_switch_retries_type_once_after_two_seconds(self, sleep: object) -> None:
+        calls: list[tuple[str, ...]] = []
+        mode = {"value": "managed"}
+        type_attempts = 0
+
+        def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            nonlocal type_attempts
+            calls.append(args)
+            if args == ("iw", "dev", "wlan0", "info"):
+                return subprocess.CompletedProcess(args, 0, f"type {mode['value']}\n", "")
+            if args == ("iw", "dev", "wlan0", "set", "type", "monitor"):
+                type_attempts += 1
+                if type_attempts == 1:
+                    raise RuntimeError("Device or resource busy (-16)")
+                mode["value"] = "monitor"
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with (
+            patch("spike_detector._connected_frequency", return_value="2412"),
+            patch("spike_detector._run", side_effect=run),
+        ):
+            self.assertTrue(enter_monitor_mode())
+
+        self.assertEqual(type_attempts, 2)
+        sleep.assert_called_once_with(2)
+
+    @patch("spike_detector.time.sleep")
+    @patch("spike_detector.leave_monitor_mode")
+    @patch("spike_detector._run")
+    def test_monitor_switch_skips_capture_after_retry_still_fails(
+        self,
+        run: object,
+        leave: object,
+        sleep: object,
+    ) -> None:
+        type_attempts = 0
+
+        def command(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            nonlocal type_attempts
+            if args == ("iw", "dev", "wlan0", "info"):
+                return subprocess.CompletedProcess(args, 0, "type managed\n", "")
+            if args == ("iw", "dev", "wlan0", "set", "type", "monitor"):
+                type_attempts += 1
+                raise RuntimeError("Device or resource busy (-16)")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        run.side_effect = command
+        with (
+            patch("spike_detector._connected_frequency", return_value="2412"),
+            patch("builtins.print") as print_result,
+        ):
+            self.assertFalse(enter_monitor_mode())
+
+        self.assertEqual(type_attempts, 2)
+        sleep.assert_called_once_with(2)
+        leave.assert_called_once_with()
+        logged = "\n".join(str(call.args[0]) for call in print_result.call_args_list)
+        self.assertIn("skipping capture cycle", logged)
+
     @patch("spike_detector.time.sleep")
     @patch("spike_detector._run")
-    def test_managed_wifi_retries_connection_three_times(self, run: object, sleep: object) -> None:
-        run.side_effect = [
-            None,
-            None,
-            None,
-            None,
-            RuntimeError("hotspot not found"),
-            RuntimeError("hotspot not found"),
-            None,
-        ]
+    def test_managed_wifi_skips_set_type_and_uses_existing_connection(
+        self,
+        run: object,
+        sleep: object,
+    ) -> None:
+        mode = {"value": "monitor"}
+        connection_attempts = 0
+        calls: list[tuple[str, ...]] = []
 
+        def command(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            nonlocal connection_attempts
+            calls.append(args)
+            if args == ("iw", "dev", "wlan0", "info"):
+                return subprocess.CompletedProcess(args, 0, f"type {mode['value']}\n", "")
+            if args == ("iw", "dev", "wlan0", "set", "type", "managed"):
+                mode["value"] = "managed"
+            if args == ("nmcli", "con", "up", "Nick Lappy"):
+                connection_attempts += 1
+                if connection_attempts < 3:
+                    raise RuntimeError("hotspot not found")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        run.side_effect = command
         _ensure_managed_wifi()
 
-        connect_calls = [
-            call for call in run.call_args_list
-            if call.args == ("nmcli", "dev", "connect", "wlan0")
-        ]
-        self.assertEqual(len(connect_calls), 3)
+        self.assertEqual(connection_attempts, 3)
+        self.assertEqual(calls[:5], [
+            ("ip", "link", "set", "wlan0", "down"),
+            ("iw", "dev", "wlan0", "info"),
+            ("iw", "dev", "wlan0", "set", "type", "managed"),
+            ("ip", "link", "set", "wlan0", "up"),
+            ("nmcli", "device", "set", "wlan0", "managed", "yes"),
+        ])
+        self.assertIn(("nmcli", "con", "up", "Nick Lappy"), calls)
+        self.assertNotIn(("nmcli", "dev", "connect", "wlan0"), calls)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 5])
 
 

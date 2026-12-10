@@ -27,6 +27,7 @@ UPLOAD_CONTROL_START_S = 35
 WIFI_CONNECT_ATTEMPTS = 3
 WIFI_CONNECT_RETRY_DELAY_S = 5
 WIFI_IFACE = "wlan0"
+WIFI_CONNECTION = "Nick Lappy"
 API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
 STATS_ENDPOINT = os.environ.get("NETGUARD_STATS_ENDPOINT", "").rstrip("/")
 API_KEY = os.environ.get("NETGUARD_API_KEY") or os.environ.get("EXPO_PUBLIC_NETGUARD_API_KEY", "")
@@ -109,19 +110,65 @@ def _connected_frequency() -> str:
     return str(int(float(match.group(1))))
 
 
-def enter_monitor_mode() -> None:
-    frequency = _connected_frequency()
+def _wireless_type() -> str:
+    result = _run("iw", "dev", WIFI_IFACE, "info")
+    match = re.search(r"^\s*type\s+([a-z]+)\s*$", result.stdout, re.MULTILINE)
+    if match is None:
+        raise RuntimeError(f"Unable to determine {WIFI_IFACE} wireless type")
+    return match.group(1).lower()
+
+
+def _disconnect_wifi() -> None:
+    result = _run("nmcli", "device", "disconnect", WIFI_IFACE, check=False)
+    if result.returncode == 0:
+        return
+    message = (result.stderr or result.stdout).strip()
+    lowered_message = message.lower()
+    if "not active" in lowered_message or "not connected" in lowered_message:
+        return
+    raise RuntimeError(message or f"Unable to disconnect {WIFI_IFACE}")
+
+
+def enter_monitor_mode() -> bool:
     try:
-        _run("nmcli", "device", "disconnect", WIFI_IFACE)
+        current_type = _wireless_type()
+        if current_type not in ("managed", "monitor"):
+            raise RuntimeError(f"Unsupported {WIFI_IFACE} wireless type: {current_type}")
+        frequency = _connected_frequency() if current_type == "managed" else None
+
         _run("nmcli", "device", "set", WIFI_IFACE, "managed", "no")
-        _run("ip", "addr", "flush", "dev", WIFI_IFACE)
+        _disconnect_wifi()
         _run("ip", "link", "set", WIFI_IFACE, "down")
-        _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
-        _run("iw", "dev", WIFI_IFACE, "set", "freq", frequency)
+        type_error: Exception | None = None
+        if _wireless_type() != "monitor":
+            try:
+                _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                type_error = error
         _run("ip", "link", "set", WIFI_IFACE, "up")
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        leave_monitor_mode()
-        raise
+        if _wireless_type() != "monitor":
+            time.sleep(2)
+            _run("ip", "link", "set", WIFI_IFACE, "down")
+            if _wireless_type() != "monitor":
+                try:
+                    _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    type_error = error
+            _run("ip", "link", "set", WIFI_IFACE, "up")
+        current_type = _wireless_type()
+        if current_type != "monitor":
+            detail = f": {type_error}" if type_error is not None else ""
+            raise RuntimeError(f"{WIFI_IFACE} remained {current_type} after one monitor-mode retry{detail}")
+        if frequency is not None:
+            _run("iw", "dev", WIFI_IFACE, "set", "freq", frequency)
+        return True
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"[monitor] unable to enter monitor mode; skipping capture cycle: {error}", flush=True)
+        try:
+            leave_monitor_mode()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as restore_error:
+            print(f"[monitor] managed Wi-Fi restore failed: {restore_error}", flush=True)
+        return False
 
 
 def leave_monitor_mode() -> None:
@@ -167,7 +214,7 @@ def _get_control_status() -> tuple[str | None, str | None]:
             observed_status = None
         return status, observed_status
     except (HTTPException, OSError, TimeoutError, URLError, ValueError, json.JSONDecodeError):
-        print("[monitor] control check failed; remaining in managed mode", flush=True)
+        print("[monitor] control check failed; status unavailable", flush=True)
         return None, None
 
 
@@ -187,12 +234,13 @@ def _clear_control_acknowledgement(status: str) -> None:
 
 def _ensure_managed_wifi() -> None:
     _run("ip", "link", "set", WIFI_IFACE, "down")
-    _run("iw", "dev", WIFI_IFACE, "set", "type", "managed")
+    if _wireless_type() != "managed":
+        _run("iw", "dev", WIFI_IFACE, "set", "type", "managed")
     _run("ip", "link", "set", WIFI_IFACE, "up")
     _run("nmcli", "device", "set", WIFI_IFACE, "managed", "yes")
     for attempt in range(WIFI_CONNECT_ATTEMPTS):
         try:
-            _run("nmcli", "dev", "connect", WIFI_IFACE)
+            _run("nmcli", "con", "up", WIFI_CONNECTION)
             return
         except (OSError, RuntimeError, subprocess.SubprocessError):
             if attempt == WIFI_CONNECT_ATTEMPTS - 1:
@@ -223,10 +271,11 @@ def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> b
     return state.add(mac.lower(), len(packet), direction, time.monotonic())
 
 
-def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
     from scapy.all import Dot11, sniff
 
-    enter_monitor_mode()
+    if not enter_monitor_mode():
+        return None
     state = CaptureState()
     started = time.monotonic()
     last_batch_at = started
@@ -382,6 +431,9 @@ def main() -> None:
                         flush=True,
                     )
                     time.sleep(CONTROL_POLL_INTERVAL_S)
+            continue
+        if payload is None:
+            _managed_window(MANAGED_WINDOW_S, flush_pending)
             continue
         print(
             f"[monitor] captured {len(payload['devices'])} MAC counters "
