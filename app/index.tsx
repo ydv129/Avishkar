@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
   View,
   StatusBar,
 } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { Link, Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph, type MaterialIconName } from "./_components/design";
@@ -85,7 +90,10 @@ type DashboardData = {
   devices: ReadonlyArray<DeviceInfo>;
   source: string | null;
   connected: boolean;
+  monitorStatus: MonitorStatus;
 };
+
+export type MonitorStatus = "started" | "stopped" | "unknown";
 
 type RecordValue = Record<string, unknown>;
 
@@ -129,71 +137,45 @@ const entriesFrom = (payload: unknown, key: string): ReadonlyArray<unknown> => {
   return Array.isArray(entries) ? entries : [];
 };
 
-const KNOWN_DEVICE_IDENTITIES: ReadonlyArray<{
-  ip: string;
-  mac: string;
-  identity: DeviceIdentity;
-}> = [
-  {
-    ip: "192.168.137.65",
-    mac: "14:b5:cd:f2:0a:19",
-    identity: {
-      name: "NETGUARD-UNO-01",
-      type: "Uno Gateway Monitor",
-      iconLetter: "U",
-      source: "Main Network - Laptop Hotspot",
-      vendorHint: "Espressif / Arduino",
-      category: "uno",
-    },
-  },
-  {
-    ip: "192.168.137.1",
-    mac: "56:bb:b5:35:8f:ba",
-    identity: {
-      name: "GATEWAY-HOTSPOT-01",
-      type: "Gateway / Hotspot Monitor",
-      iconLetter: "G",
-      source: "Main Network - 192.168.137.1",
-      vendorHint: "Local Hotspot",
-      category: "gateway",
-    },
-  },
-  {
-    ip: "192.168.137.29",
-    mac: "0c:f3:46:e6:95:d9",
-    identity: {
-      name: "PHONE-01",
-      type: "Phone",
-      iconLetter: "P",
-      source: "Main Network - Laptop Hotspot",
-      vendorHint: "Xiaomi",
-      category: "phone",
-    },
-  },
-];
-
 export const getDeviceIdentity = (ip: string, mac: string): DeviceIdentity => {
   const normalizedMac = normalizeDeviceNameKey(mac);
-  const known = KNOWN_DEVICE_IDENTITIES.find((device) => device.mac === normalizedMac);
-  if (known) return known.identity;
-
-  const lastOctet = ip.trim().split(".").at(-1) ?? "";
   const vendorHint = normalizedMac.startsWith("14:b5:cd")
     ? "Espressif / Arduino"
     : normalizedMac.startsWith("56:bb:b5")
       ? "Local Hotspot"
       : normalizedMac.startsWith("0c:f3:46")
         ? "Xiaomi"
-      : /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(normalizedMac)
-        ? `OUI ${normalizedMac.slice(0, 8).toUpperCase()}`
-        : "Unknown Vendor";
+        : /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(normalizedMac)
+          ? `OUI ${normalizedMac.slice(0, 8).toUpperCase()}`
+          : "Unknown Vendor";
+  const category: DeviceCategory = vendorHint === "Espressif / Arduino"
+    ? "uno"
+    : vendorHint === "Local Hotspot"
+      ? "gateway"
+      : vendorHint === "Xiaomi"
+        ? "phone"
+        : "unknown";
+  const name = category === "uno"
+    ? "Uno Gateway Monitor"
+    : category === "gateway"
+      ? "Laptop Hotspot"
+      : category === "phone"
+        ? "Phone"
+        : vendorHint;
+  const type: DeviceType = category === "uno"
+    ? "Uno Gateway Monitor"
+    : category === "gateway"
+      ? "Gateway / Hotspot Monitor"
+      : category === "phone"
+        ? "Phone"
+        : "Unknown Client";
   return {
-    name: lastOctet ? `DEVICE-${lastOctet}` : "DEVICE-UNKNOWN",
-    type: "Unknown Client",
-    iconLetter: lastOctet.charAt(0) || "?",
-    source: "Main Network",
+    name,
+    type,
+    iconLetter: name.charAt(0) || "?",
+    source: ip ? `Main Network - ${ip}` : "Main Network",
     vendorHint,
-    category: "unknown",
+    category,
   };
 };
 
@@ -256,7 +238,7 @@ export const parseDevices = (payload: unknown): ReadonlyArray<DeviceInfo> =>
       firstSeen: stringField(record, "first_seen", "firstSeen") || null,
       lastSeen: stringField(record, "last_seen", "lastSeen") || null,
       samples,
-      identity: hostname ? { ...baseIdentity, name: hostname } : baseIdentity,
+      identity: baseIdentity,
     }];
   });
 
@@ -285,6 +267,21 @@ export const mergeDeviceLists = (
     }
   }
   return [...devices.values()];
+};
+
+export const mergeLiveDeviceLists = (
+  discoveredPayload: unknown,
+  usagePayload: unknown,
+): ReadonlyArray<DeviceInfo> => {
+  const onlineDevices = parseDevices(discoveredPayload)
+    .filter((device) => device.reachable === true);
+  const onlineKeys = new Set(onlineDevices.map((device) =>
+    normalizeDeviceNameKey(device.macAddress) || device.ipAddress
+  ));
+  const currentUsage = parseDevices(usagePayload).filter((device) =>
+    onlineKeys.has(normalizeDeviceNameKey(device.macAddress) || device.ipAddress)
+  );
+  return mergeDeviceLists(onlineDevices, currentUsage);
 };
 
 export const aggregateDeviceSamples = (
@@ -338,9 +335,29 @@ export const parseBandwidth = (payload: unknown): BandwidthInfo => {
   return { interfaceName, ...counters };
 };
 
-export function DeviceRow({ device, divider = false, name }: { device: DeviceInfo; divider?: boolean; name?: string }) {
+export function DeviceRow({
+  device,
+  divider = false,
+  name,
+  monitorStatus = "unknown",
+}: {
+  device: DeviceInfo;
+  divider?: boolean;
+  name?: string;
+  monitorStatus?: MonitorStatus;
+}) {
   const color = deviceCategoryColor(device.identity.category);
   const usageStatus = getDeviceUsageStatus(device);
+  const stopped = monitorStatus === "stopped";
+  const hostname = device.hostname.trim();
+  const hasDistinctHostname = Boolean(
+    hostname && hostname.toLowerCase() !== device.macAddress.trim().toLowerCase(),
+  );
+  const liveSpeed = monitorStatus === "started"
+    ? `${((device.liveKbps ?? 0) / 8).toFixed(1)} KB/s`
+    : device.liveKbps === null
+      ? "Unavailable"
+      : `${(device.liveKbps / 8).toFixed(1)} KB/s`;
   const icon: MaterialIconName = device.identity.category === "uno"
     ? "security"
     : device.identity.category === "gateway"
@@ -365,24 +382,47 @@ export function DeviceRow({ device, divider = false, name }: { device: DeviceInf
       </View>
       <View style={styles.deviceCopy}>
         <View style={styles.deviceTitleRow}>
-          <Text style={styles.deviceName}>{name || device.identity.name}</Text>
-          <View style={styles.deviceStatusWrap}>
-            {device.reachable === null ? null : <AppIcon name={device.reachable ? "check-circle" : "error"} size={15} color={device.reachable ? COLORS.green : COLORS.red} />}
-            <Text style={[styles.deviceStatus, device.reachable === true && styles.deviceOnline, device.reachable === false && styles.deviceOffline]}>
-              {device.reachable === null ? "Status unavailable" : device.reachable ? "Online" : "Offline"}
+          <Text style={styles.deviceName}>{getDeviceDisplayName(device, name)}</Text>
+          <View style={[styles.deviceStatusWrap, stopped && styles.deviceMonitorStoppedPill]}>
+            {!stopped && device.reachable !== null
+              ? <AppIcon name={device.reachable ? "check-circle" : "error"} size={15} color={device.reachable ? COLORS.green : COLORS.red} />
+              : null}
+            <Text style={[
+              styles.deviceStatus,
+              device.reachable === true && styles.deviceOnline,
+              device.reachable === false && styles.deviceOffline,
+              stopped && styles.deviceMonitorStoppedText,
+            ]}>
+              {stopped
+                ? "STOPPED - Monitoring paused"
+                : device.reachable === null ? "Status unavailable" : device.reachable ? "Online" : "Offline"}
             </Text>
           </View>
         </View>
         <Text style={styles.deviceAddress}>{device.ipAddress || "IP not reported"}</Text>
-        <Text style={styles.deviceMac}>{device.macAddress || "MAC not reported"}</Text>
-        <Text style={styles.deviceDetail}>Hostname: {device.hostname || "Hostname not broadcast"}</Text>
-        <Text style={styles.deviceDetail}>Vendor hint: {device.identity.vendorHint}</Text>
-        <Text style={styles.deviceDetail}>
-          Total: {formatBytes(device.bytesTotal)} · Today: {formatBytes(device.dailyBytes)} · Live: {device.liveKbps === null ? "—" : `${(device.liveKbps / 8).toFixed(1)} KB/s`}
-        </Text>
-        <Text style={[styles.deviceUsageStatus, { color: usageStatus.color }]}>{usageStatus.label}</Text>
-        <Text style={[styles.deviceType, { color: color.text }]}>{device.identity.type}</Text>
-        <Text style={styles.deviceSource}>{device.identity.source}</Text>
+        <Text style={styles.deviceDetail}>Vendor: {device.identity.vendorHint}</Text>
+        {device.macAddress ? <CopyableMac macAddress={device.macAddress} /> : null}
+        {hasDistinctHostname ? <Text style={styles.deviceDetail}>Hostname: {hostname}</Text> : null}
+        {stopped ? (
+          <>
+            <Text style={styles.deviceMonitorPaused}>Live data paused, press START to resume.</Text>
+            <Text style={styles.deviceDetail}>Live: Paused</Text>
+          </>
+        ) : (
+          <>
+            {device.bytesTotal === null || device.bytesTotal === 0 ? (
+              <Text style={styles.deviceDetail}>No traffic yet, waiting for first sample.</Text>
+            ) : (
+              <Text style={styles.deviceDetail}>
+                Total: {formatBytes(device.bytesTotal)} · Today: {device.dailyBytes === null ? "Unavailable" : formatBytes(device.dailyBytes)}
+              </Text>
+            )}
+            <Text style={styles.deviceDetail}>Live: {liveSpeed}</Text>
+            {device.dailyBytes !== null
+              ? <Text style={[styles.deviceUsageStatus, { color: usageStatus.color }]}>{usageStatus.label}</Text>
+              : null}
+          </>
+        )}
       </View>
       {device.ipAddress || device.macAddress ? <AppIcon name="arrow-forward" size={18} color={COLORS.secondary} /> : null}
     </Pressable>
@@ -404,6 +444,70 @@ export const fetchJson = async (url: string, key: string, signal: AbortSignal): 
   }
   return body;
 };
+
+export const getDeviceDisplayName = (device: DeviceInfo, savedName?: string): string => {
+  const normalizedSavedName = savedName?.trim();
+  if (
+    normalizedSavedName
+    && normalizedSavedName.toLowerCase() !== device.macAddress.trim().toLowerCase()
+  ) {
+    return normalizedSavedName;
+  }
+  return device.identity.name || device.identity.vendorHint;
+};
+
+export const getMonitorStatus = (payload: unknown): MonitorStatus => {
+  const record = asRecord(payload);
+  if (record?.status === "START") return "started";
+  if (record?.status === "STOP") return "stopped";
+  return "unknown";
+};
+
+export const fetchMonitorStatus = async (
+  base: string,
+  key: string,
+  signal: AbortSignal,
+): Promise<MonitorStatus> => {
+  try {
+    return getMonitorStatus(await fetchJson(`${base}/api/control`, key, signal));
+  } catch (error) {
+    if (!signal.aborted) {
+      console.warn("Unable to load monitor status", error);
+    }
+    return "unknown";
+  }
+};
+
+export function CopyableMac({
+  macAddress,
+  label = true,
+  textStyle,
+  containerStyle,
+}: {
+  macAddress: string;
+  label?: boolean;
+  textStyle?: StyleProp<TextStyle>;
+  containerStyle?: StyleProp<ViewStyle>;
+}) {
+  if (!macAddress) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Copy MAC address ${macAddress}`}
+      onPress={(event) => {
+        event.stopPropagation();
+        void Clipboard.setStringAsync(macAddress).catch((error: unknown) => {
+          console.error("Unable to copy device MAC address", error);
+          Alert.alert("Copy failed", "Unable to copy the MAC address.");
+        });
+      }}
+      style={[styles.copyableMac, containerStyle]}
+    >
+      <Text style={[styles.deviceMac, textStyle]}>{label ? `MAC: ${macAddress}` : macAddress}</Text>
+      <Text style={styles.copyMacAction}>Copy</Text>
+    </Pressable>
+  );
+}
 
 export const formatBytes = (bytes: number | null): string => {
   if (bytes === null) return "—";
@@ -434,6 +538,7 @@ function Dashboard({
     devices: [],
     source: null,
     connected: false,
+    monitorStatus: "unknown",
   });
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [alerts, setAlerts] = useState<UsageMonitorState["recentAlerts"]>([]);
@@ -449,18 +554,20 @@ function Dashboard({
           devices: [],
           source: null,
           connected: false,
+          monitorStatus: "unknown",
         });
         return;
       }
       setData((current) => ({ ...current, loading: current.devices.length === 0, error: null }));
       try {
-        const [devicePayload, usagePayload] = await Promise.all([
+        const [devicePayload, usagePayload, monitorStatus] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
+          fetchMonitorStatus(base, key, controller.signal),
         ]);
         if (controller.signal.aborted) return;
         const now = Date.now();
-        const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload));
+        const devices = mergeLiveDeviceLists(devicePayload, usagePayload);
         setData((current) => ({
           ...current,
           loading: false,
@@ -468,6 +575,7 @@ function Dashboard({
           devices,
           source: stringField(asRecord(usagePayload) ?? {}, "source") || null,
           connected: true,
+          monitorStatus,
         }));
         setLastUpdated(now);
         void getUsageMonitorState().then((monitor) => {
@@ -481,7 +589,10 @@ function Dashboard({
             ...current,
             loading: false,
             error: error instanceof Error ? error.message : "Unable to load network data",
+            devices: [],
+            source: null,
             connected: false,
+            monitorStatus: "unknown",
           }));
         }
       }
@@ -526,7 +637,13 @@ function Dashboard({
               <Text style={styles.sectionCaption}>Monitor-reported devices and per-device WAN usage · tap to open details.</Text>
               <View style={styles.card}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
-                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)]} />
+                  <DeviceRow
+                    key={device.id}
+                    device={device}
+                    divider={index > 0}
+                    name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
+                    monitorStatus={data.monitorStatus}
+                  />
                 )) : <EmptyDevices loading={data.loading} />}
               </View>
               {data.error ? <ErrorCard title="Live data unavailable" message={data.error} /> : null}
@@ -541,15 +658,27 @@ function Dashboard({
               </View>
               <View style={styles.hero}>
                 <Text style={styles.usageValueLarge}>
-                  {totalBytes === null ? data.loading ? "Loading…" : "No data" : formatBytes(totalBytes)}
+                  {data.monitorStatus === "stopped"
+                    ? "Monitoring paused"
+                    : data.monitorStatus === "started" && (totalBytes === null || totalBytes === 0)
+                      ? "No traffic yet, waiting for first sample."
+                      : totalBytes === null ? data.loading ? "Loading…" : "No data" : formatBytes(totalBytes)}
                 </Text>
-                <Text style={styles.heroDetail}>Sum of monitor-reported device WAN totals</Text>
+                <Text style={styles.heroDetail}>
+                  {data.monitorStatus === "stopped"
+                    ? "Live data paused, press START to resume."
+                    : "Sum of monitor-reported device WAN totals"}
+                </Text>
                 <View style={styles.liveSpeedRow}>
                   <Text style={styles.liveSpeedLabel}>Live speed</Text>
                   <Text style={[styles.speedValue, liveKbps === 0 && styles.idleSpeed]}>
-                    {measuredDevices.length === 0
-                      ? "No monitor data"
-                      : liveKbps === 0 ? "Idle" : `${(liveKbps / 8).toFixed(1)} KB/s`}
+                    {data.monitorStatus === "stopped"
+                      ? "Paused"
+                      : data.monitorStatus === "started"
+                        ? `${(liveKbps / 8).toFixed(1)} KB/s`
+                        : measuredDevices.length === 0
+                          ? "Unavailable"
+                          : liveKbps === 0 ? "Idle" : `${(liveKbps / 8).toFixed(1)} KB/s`}
                   </Text>
                 </View>
                 <Text style={styles.autoRefreshLabel}>Auto refresh: {intervalSeconds}s</Text>
@@ -582,7 +711,13 @@ function Dashboard({
               </View>
               <View style={styles.card}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
-                  <DeviceRow key={device.id} device={device} divider={index > 0} name={deviceNames[normalizeDeviceNameKey(device.macAddress)]} />
+                  <DeviceRow
+                    key={device.id}
+                    device={device}
+                    divider={index > 0}
+                    name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
+                    monitorStatus={data.monitorStatus}
+                  />
                 )) : <EmptyDevices loading={data.loading} />}
               </View>
 
@@ -761,10 +896,12 @@ const styles = StyleSheet.create({
   rowDivider: { borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.07)" },
   deviceAvatar: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", borderWidth: 1 },
   deviceCopy: { flex: 1, minWidth: 0 },
-  deviceTitleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 7 },
-  deviceName: { color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
+  deviceTitleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 7, flexWrap: "wrap" },
+  deviceName: { flexShrink: 1, color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
   deviceAddress: { marginTop: 4, color: palette.secondary, fontSize: 12 },
-  deviceMac: { marginTop: 3, color: palette.muted, fontSize: 12 },
+  deviceMac: { color: palette.muted, fontSize: 11 },
+  copyableMac: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 4 },
+  copyMacAction: { color: "#60A5FA", fontSize: 10, fontWeight: "700" },
   deviceDetail: { marginTop: 3, color: palette.secondary, fontSize: 12 },
   deviceUsageStatus: { marginTop: 4, fontSize: 12, fontWeight: "800" },
   deviceWarning: { marginTop: 4, color: COLORS.red, fontSize: 12, fontWeight: "800" },
@@ -772,10 +909,13 @@ const styles = StyleSheet.create({
   routerWarningCard: { borderColor: "rgba(239,68,68,0.42)" },
   deviceType: { marginTop: 4, fontSize: 12, fontWeight: "700" },
   deviceSource: { marginTop: 3, color: palette.muted, fontSize: 12 },
-  deviceStatusWrap: { flexDirection: "row", alignItems: "center", gap: 4 },
+  deviceStatusWrap: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
   deviceStatus: { color: palette.muted, fontSize: 12, fontWeight: "700" },
   deviceOnline: { color: "#6EE7B7" },
   deviceOffline: { color: "#FCA5A5" },
+  deviceMonitorStoppedPill: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 99, backgroundColor: "rgba(239,68,68,0.1)", borderWidth: 1, borderColor: "rgba(239,68,68,0.28)" },
+  deviceMonitorStoppedText: { color: "#FCA5A5", fontSize: 9, fontWeight: "800", textAlign: "center" },
+  deviceMonitorPaused: { marginTop: 5, color: COLORS.orange, fontSize: 12, fontWeight: "700" },
   emptyState: { minHeight: 158, alignItems: "center", justifyContent: "center", paddingVertical: 20 },
   emptyIcon: { width: 40, height: 40, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(99,102,241,0.15)" },
   emptyGlyph: { color: "#A5B4FC", fontSize: 23 },

@@ -4,15 +4,18 @@ import { Link, Stack, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   apiConfig,
+  CopyableMac,
   deviceCategoryColor,
+  fetchMonitorStatus,
   fetchJson,
   formatBytes,
+  getDeviceDisplayName,
   formatSpeed,
   getDeviceIdentity,
-  mergeDeviceLists,
-  parseDevices,
+  mergeLiveDeviceLists,
   type DeviceInfo,
   type DeviceSample,
+  type MonitorStatus,
 } from "../index";
 import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../_components/design";
 import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName } from "../_components/preferences";
@@ -22,6 +25,7 @@ type DeviceState = {
   loading: boolean;
   error: string | null;
   source: string | null;
+  monitorStatus: MonitorStatus;
   device: DeviceInfo | null;
   history: ReadonlyArray<DeviceSample>;
 };
@@ -33,6 +37,7 @@ function DeviceDetails() {
     loading: true,
     error: null,
     source: null,
+    monitorStatus: "unknown",
     device: null,
     history: [],
   });
@@ -56,16 +61,24 @@ function DeviceDetails() {
     const load = async (): Promise<void> => {
       const { base, key } = apiConfig();
       if (!base || !key) {
-        setState((current) => ({ ...current, loading: false, error: "Mobile API configuration is missing" }));
+        setState((current) => ({
+          ...current,
+          loading: false,
+          error: "Mobile API configuration is missing",
+          monitorStatus: "unknown",
+          device: null,
+          history: [],
+        }));
         return;
       }
       try {
-        const [devicePayload, usagePayload] = await Promise.all([
+        const [devicePayload, usagePayload, monitorStatus] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
+          fetchMonitorStatus(base, key, controller.signal),
         ]);
         if (controller.signal.aborted) return;
-        const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload));
+        const devices = mergeLiveDeviceLists(devicePayload, usagePayload);
         const normalizedKey = deviceKey.toLowerCase();
         const device = devices.find((candidate) =>
           candidate.macAddress.toLowerCase() === normalizedKey || candidate.ipAddress === deviceKey
@@ -77,6 +90,7 @@ function DeviceDetails() {
           loading: false,
           error: null,
           source: typeof sourceValue === "string" ? sourceValue : null,
+          monitorStatus,
           device,
           history: device?.samples ?? [],
         });
@@ -86,6 +100,9 @@ function DeviceDetails() {
             ...current,
             loading: false,
             error: caught instanceof Error ? caught.message : "Unable to load device details",
+            monitorStatus: "unknown",
+            device: null,
+            history: [],
           }));
         }
       }
@@ -107,9 +124,12 @@ function DeviceDetails() {
   }, [state.device?.macAddress, state.device?.ipAddress, savedNames]);
 
   const identity = state.device?.identity ?? getDeviceIdentity("", "");
-  const displayedName = deviceName ||
-    savedNames[normalizeDeviceNameKey(state.device?.macAddress ?? "")] ||
-    state.device?.hostname || identity.name;
+  const displayedName = state.device
+    ? getDeviceDisplayName(
+      state.device,
+      deviceName || savedNames[normalizeDeviceNameKey(state.device.macAddress)],
+    )
+    : identity.name;
   const color = deviceCategoryColor(identity.category);
   const speedEntries = useMemo(
     () => state.history.slice(-7),
@@ -151,28 +171,71 @@ function DeviceDetails() {
         ) : (
           <>
             <View style={[styles.identityCard, { borderColor: color.border }]}>
-              <InfoRow label="Name" value={displayedName} />
               <InfoRow label="IP" value={state.device.ipAddress || "Not reported"} />
-              <InfoRow label="MAC" value={state.device.macAddress || "Not reported"} />
-              <InfoRow label="Hostname" value={state.device.hostname || "Hostname not broadcast"} />
-              <InfoRow label="Vendor hint" value={identity.vendorHint} />
-              <InfoRow
-                label="Status"
-                value={state.device.reachable === null ? "Unavailable" : state.device.reachable ? "Online" : "Offline"}
-              />
+              <View style={styles.infoRow}>
+                <Text style={styles.infoLabel}>MAC</Text>
+                {state.device.macAddress
+                  ? <CopyableMac
+                    macAddress={state.device.macAddress}
+                    label={false}
+                    textStyle={styles.infoValue}
+                    containerStyle={styles.copyableMacDetail}
+                  />
+                  : <Text style={styles.infoValue}>Not reported</Text>}
+              </View>
+              {state.device.hostname.trim()
+                && state.device.hostname.trim().toLowerCase() !== state.device.macAddress.trim().toLowerCase()
+                ? <InfoRow label="Hostname" value={state.device.hostname} />
+                : null}
+              <InfoRow label="Vendor" value={identity.vendorHint} />
+              <View style={styles.infoRow}>
+                <Text style={styles.infoLabel}>Status</Text>
+                {state.monitorStatus === "stopped" ? (
+                  <View style={styles.monitorStoppedPill}>
+                    <Text style={styles.monitorStoppedText}>STOPPED - Monitoring paused</Text>
+                  </View>
+                ) : (
+                  <Text style={styles.infoValue}>
+                    {state.device.reachable === null ? "Unavailable" : state.device.reachable ? "Online" : "Offline"}
+                  </Text>
+                )}
+              </View>
               <InfoRow label="First seen" value={state.device.firstSeen ? new Date(state.device.firstSeen).toLocaleString() : "Not reported"} />
               <InfoRow label="Last seen" value={state.device.lastSeen ? new Date(state.device.lastSeen).toLocaleString() : "Not reported"} />
             </View>
 
             <View style={styles.metricsCard}>
               <View style={styles.metricHeading}><AppIcon name="data-usage" color={COLORS.blue} /><Text style={styles.metricLabel}>THIS DEVICE · WAN TOTAL</Text></View>
-              <Text style={styles.total}>{formatBytes(state.device.bytesTotal)}</Text>
-              <Text style={styles.metricCaption}>Today: {formatBytes(state.device.dailyBytes)}</Text>
-              <View style={styles.metricHeading}><AppIcon name="speed" color={COLORS.gold} /><Text style={styles.metricLabel}>LIVE SPEED</Text></View>
-              <Text style={styles.speed}>
-                {state.device.liveKbps === null ? "No router sample" : `${(state.device.liveKbps / 8).toFixed(1)} KB/s`}
-              </Text>
-              {state.device.warn ? <Text style={styles.warning}>2 GB daily limit reached</Text> : null}
+              {state.monitorStatus === "stopped" ? (
+                <>
+                  <Text style={styles.monitorPaused}>Live data paused, press START to resume.</Text>
+                  <View style={styles.metricHeading}>
+                    <AppIcon name="speed" color={COLORS.gold} />
+                    <Text style={styles.metricLabel}>LIVE SPEED</Text>
+                  </View>
+                  <Text style={styles.speed}>Paused</Text>
+                </>
+              ) : state.monitorStatus === "started" ? (
+                <>
+                  {state.device.bytesTotal === null || state.device.bytesTotal === 0 ? (
+                    <Text style={styles.metricCaption}>No traffic yet, waiting for first sample.</Text>
+                  ) : (
+                    <>
+                      <Text style={styles.total}>{formatBytes(state.device.bytesTotal)}</Text>
+                      <Text style={styles.metricCaption}>
+                        Today: {state.device.dailyBytes === null ? "Unavailable" : formatBytes(state.device.dailyBytes)}
+                      </Text>
+                    </>
+                  )}
+                  <View style={styles.metricHeading}><AppIcon name="speed" color={COLORS.gold} /><Text style={styles.metricLabel}>LIVE SPEED</Text></View>
+                  <Text style={styles.speed}>
+                    {state.device.liveKbps === null ? "0.0 KB/s" : `${(state.device.liveKbps / 8).toFixed(1)} KB/s`}
+                  </Text>
+                  {state.device.warn ? <Text style={styles.warning}>2 GB daily limit reached</Text> : null}
+                </>
+              ) : (
+                <Text style={styles.metricCaption}>Monitor status unavailable; live data may be delayed.</Text>
+              )}
             </View>
 
             <View style={styles.sectionHeader}>
@@ -303,6 +366,10 @@ const styles = StyleSheet.create({
   infoRow: { minHeight: 38, flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12, borderBottomWidth: 1, borderBottomColor: "rgba(255,255,255,0.06)" },
   infoLabel: { color: palette.muted, fontSize: 12, fontWeight: "700" },
   infoValue: { flex: 1, color: "#E2E8F0", fontSize: 12, fontWeight: "600", textAlign: "right" },
+  copyableMacDetail: { flex: 1, marginTop: 0 },
+  monitorStoppedPill: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 99, backgroundColor: "rgba(239,68,68,0.1)", borderWidth: 1, borderColor: "rgba(239,68,68,0.28)" },
+  monitorStoppedText: { color: "#FCA5A5", fontSize: 10, fontWeight: "800", textAlign: "right" },
+  monitorPaused: { marginTop: 12, color: COLORS.orange, fontSize: 13, fontWeight: "700" },
   notice: { padding: 16, marginTop: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.orange },
   noticeTitle: { color: COLORS.orange, fontSize: 13, fontWeight: "700" },
   noticeBody: { marginTop: 7, color: palette.secondary, fontSize: 12, lineHeight: 18 },
