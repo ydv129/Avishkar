@@ -347,6 +347,33 @@ def _ensure_managed_wifi() -> None:
             time.sleep(WIFI_CONNECT_RETRY_DELAY_S)
 
 
+def _extract_radiotap_dot11(raw_bytes: bytes) -> tuple[int, str | None, str | None] | None:
+    if len(raw_bytes) < 10 or raw_bytes[0] != 0:
+        return None
+    rt_len = int.from_bytes(raw_bytes[2:4], "little")
+    if rt_len < 8 or rt_len + 2 > len(raw_bytes):
+        return None
+    dot11 = raw_bytes[rt_len:]
+    frame_type = (dot11[0] >> 2) & 0x3
+    if frame_type != 2 or len(dot11) < 16:
+        return frame_type, None, None
+    flags = dot11[1]
+    to_ds = bool(flags & 0x1)
+    from_ds = bool(flags & 0x2)
+    if from_ds and not to_ds:
+        mac = ":".join(f"{octet:02x}" for octet in dot11[4:10])
+        return frame_type, mac, "received_bytes"
+    mac = ":".join(f"{octet:02x}" for octet in dot11[10:16])
+    return frame_type, mac, "transmitted_bytes"
+
+
+def _packet_bytes(packet: Any) -> bytes | None:
+    try:
+        return bytes(packet)
+    except (TypeError, ValueError):
+        return None
+
+
 def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> bool:
     if packet.haslayer(dot11_type):
         frame = packet.getlayer(dot11_type)
@@ -367,6 +394,15 @@ def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> b
         if not isinstance(mac, str):
             return False
         return state.add(mac.lower(), len(packet), direction, time.monotonic())
+
+    raw_bytes = _packet_bytes(packet)
+    if raw_bytes is not None:
+        parsed = _extract_radiotap_dot11(raw_bytes)
+        if parsed is not None:
+            frame_type, mac, direction = parsed
+            if frame_type == 2 and mac is not None and direction is not None:
+                return state.add(mac, len(raw_bytes), direction, time.monotonic())
+            return False
 
     ether_type = getattr(sys.modules.get("scapy.all"), "Ether", None)
     if ether_type is not None and packet.haslayer(ether_type):
@@ -414,14 +450,26 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                         elif frame_type == 2:
                             data_frames += 1
                     else:
-                        ether_type = getattr(sys.modules.get("scapy.all"), "Ether", None)
-                        if ether_type is not None and haslayer(ether_type):
-                            ether_frames += 1
-                        elif unknown_logged < 5:
-                            unknown_logged += 1
-                            summary_fn = getattr(packet, "summary", None)
-                            summary = summary_fn() if callable(summary_fn) else type(packet).__name__
-                            print(f"[monitor] sample non-Dot11 packet: {summary}", flush=True)
+                        raw_bytes = _packet_bytes(packet)
+                        parsed_rt = _extract_radiotap_dot11(raw_bytes) if raw_bytes is not None else None
+                        if parsed_rt is not None:
+                            frame_type = parsed_rt[0]
+                            if frame_type == 0:
+                                mgmt_frames += 1
+                            elif frame_type == 1:
+                                ctrl_frames += 1
+                            elif frame_type == 2:
+                                data_frames += 1
+                        else:
+                            ether_type = getattr(sys.modules.get("scapy.all"), "Ether", None)
+                            if ether_type is not None and haslayer(ether_type):
+                                ether_frames += 1
+                            elif unknown_logged < 5:
+                                unknown_logged += 1
+                                summary_fn = getattr(packet, "summary", None)
+                                summary = summary_fn() if callable(summary_fn) else type(packet).__name__
+                                hex_head = raw_bytes[:24].hex() if raw_bytes is not None else ""
+                                print(f"[monitor] sample non-Dot11 packet: {summary} hex={hex_head}", flush=True)
                 packets_seen_spike = _record_packet(packet, state, Dot11)
                 return packets_seen_spike
 

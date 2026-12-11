@@ -21,6 +21,7 @@ from spike_detector import (
     _ensure_managed_wifi,
     _get_control_status,
     _managed_window,
+    _record_packet,
     _scan_shared_devices,
     capture_window,
     enter_monitor_mode,
@@ -93,6 +94,40 @@ class CaptureStateTests(unittest.TestCase):
         self.assertEqual(report["devices"][0]["bytes"], 120)
         self.assertEqual(state.report("routine_report")["devices"], [])
         self.assertEqual(state.bucket_totals["02:00:00:00:00:01"], 120)
+
+    def test_record_packet_decodes_raw_radiotap_80211_data_frames(self) -> None:
+        class FakeRawPacket:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def haslayer(self, _layer: object) -> bool:
+                return False
+
+            def __bytes__(self) -> bytes:
+                return self._data
+
+            def __len__(self) -> int:
+                return len(self._data)
+
+        dot11_type = type("Dot11", (), {})
+        state = CaptureState()
+
+        # 12-byte RadioTap header (version=0, len=12) + ToDS Data frame (0x08 0x01)
+        rt_header = b"\x00\x00\x0c\x00" + (b"\x00" * 8)
+        ap_mac = bytes.fromhex("56bbb5358fba")
+        client_mac = bytes.fromhex("168252ff4c62")
+        to_ds_frame = rt_header + b"\x08\x01\x00\x00" + ap_mac + client_mac + (b"\xaa" * 20)
+        from_ds_frame = rt_header + b"\x08\x02\x00\x00" + client_mac + ap_mac + (b"\xbb" * 30)
+
+        self.assertFalse(_record_packet(FakeRawPacket(to_ds_frame), state, dot11_type))
+        self.assertFalse(_record_packet(FakeRawPacket(from_ds_frame), state, dot11_type))
+
+        report = state.report("routine_report")
+        self.assertEqual(len(report["devices"]), 1)
+        self.assertEqual(report["devices"][0]["mac"], "16:82:52:ff:4c:62")
+        self.assertEqual(report["devices"][0]["transmitted_bytes"], len(to_ds_frame))
+        self.assertEqual(report["devices"][0]["received_bytes"], len(from_ds_frame))
+        self.assertEqual(report["devices"][0]["bytes"], len(to_ds_frame) + len(from_ds_frame))
 
 
 class ControlStatusTests(unittest.TestCase):
