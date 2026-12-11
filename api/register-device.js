@@ -29,7 +29,7 @@ async function handleRegisterDevice(req, res) {
     return res.status(400).json({ error: "A valid push token is required" });
   }
 
-  const { registerPushToken } = await import("../src/cloud/push");
+  const { registerPushToken } = await import("../src/server/push.js");
   const registered = await registerPushToken(req.body.token);
   return res.status(200).json({ registered });
 }

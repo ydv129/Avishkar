@@ -199,30 +199,17 @@ export default function Reports() {
   return <ReportsView refreshKey={refreshKey} intervalSeconds={intervalSeconds} deviceId={deviceId} />;
 }
 
-const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, indigo: COLORS.blue, cyan: COLORS.gold };
+const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, cyan: COLORS.gold };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", padding: 16, paddingTop: 16, paddingBottom: 36 },
   content: { width: "100%", maxWidth: 820 },
-  header: { flexDirection: "row", alignItems: "center", gap: 12 },
-  back: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: "rgba(255,255,255,0.09)" },
-  backGlyph: { color: palette.white, fontSize: 28, lineHeight: 31 },
-  headerCopy: { flex: 1 },
-  kicker: { color: "#A5B4FC", fontSize: 8, fontWeight: "800", letterSpacing: 1.5 },
   title: { marginTop: 0, color: palette.white, fontSize: 23, fontWeight: "800" },
-  headerMark: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(99,102,241,0.2)", borderWidth: 1, borderColor: "rgba(129,140,248,0.3)" },
-  headerMarkText: { color: palette.cyan, fontWeight: "800", fontSize: 17 },
   subtitle: { marginTop: 14, marginBottom: 18, color: palette.secondary, fontSize: 12 },
-  errorCard: { padding: 13, marginBottom: 14, borderRadius: 14, backgroundColor: "rgba(239,68,68,0.08)", borderWidth: 1, borderColor: "rgba(239,68,68,0.2)" },
-  errorTitle: { color: COLORS.red, fontSize: 14, fontWeight: "700" },
-  errorText: { marginTop: 4, color: palette.secondary, fontSize: 12, lineHeight: 18 },
   stateCard: { minHeight: 220, alignItems: "center", justifyContent: "center", padding: 22, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   emptyIcon: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 15, backgroundColor: "rgba(26,86,219,0.16)" },
-  emptyGlyph: { color: "#A5B4FC", fontSize: 22 },
   stateTitle: { marginTop: 12, color: "#E2E8F0", fontSize: 13, fontWeight: "700", textAlign: "center" },
   stateText: { maxWidth: 280, marginTop: 5, color: palette.muted, fontSize: 12, lineHeight: 18, textAlign: "center" },
-  inlineButton: { paddingHorizontal: 16, paddingVertical: 12, marginTop: 16, borderRadius: 12, backgroundColor: COLORS.blue, borderWidth: 1, borderColor: COLORS.blue },
-  inlineButtonText: { color: COLORS.white, fontSize: 13, fontWeight: "700" },
   reportCard: { padding: 16, marginBottom: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1 },
   deviceUsage: { paddingTop: 10, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.08)" },
   historyTitle: { marginTop: 11, marginBottom: 5, color: palette.secondary, fontSize: 12, fontWeight: "700" },
@@ -235,13 +222,7 @@ const styles = StyleSheet.create({
   reportTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 9, paddingBottom: 15 },
   reportKicker: { color: COLORS.gold, fontSize: 12, fontWeight: "800", letterSpacing: 1.1 },
   reportTime: { marginTop: 6, color: palette.secondary, fontSize: 12 },
-  guardBadge: { paddingHorizontal: 8, paddingVertical: 6, borderRadius: 99, backgroundColor: "rgba(99,102,241,0.14)" },
-  guardText: { color: "#DBEAFE", fontSize: 12, fontWeight: "800" },
-  metrics: { flexDirection: "row", alignItems: "center", paddingTop: 14, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.08)" },
-  metric: { flex: 1, gap: 5 },
   metricValue: { color: palette.white, fontSize: 16, fontWeight: "800" },
   metricLabel: { color: palette.muted, fontSize: 12, fontWeight: "700", letterSpacing: 0.8 },
-  metricDivider: { width: 1, height: 25, marginHorizontal: 8, backgroundColor: "rgba(255,255,255,0.1)" },
-  pressed: { opacity: 0.82 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 9, marginBottom: 6 },
 });

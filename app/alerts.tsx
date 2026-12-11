@@ -401,20 +401,13 @@ export default function Alerts() {
   return <UsageAlertsView />;
 }
 
-const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, indigo: COLORS.blue, cyan: COLORS.gold };
+const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, cyan: COLORS.gold };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", padding: 16, paddingTop: 16, paddingBottom: 36 },
   content: { width: "100%", maxWidth: 820 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 9, marginBottom: 6 },
-  header: { flexDirection: "row", alignItems: "center", gap: 12 },
-  back: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: "rgba(255,255,255,0.09)" },
-  backGlyph: { color: palette.white, fontSize: 28, lineHeight: 31 },
-  headerCopy: { flex: 1 },
-  kicker: { color: COLORS.secondary, fontSize: 12, fontWeight: "800", letterSpacing: 1.2 },
   title: { marginTop: 0, color: palette.white, fontSize: 23, fontWeight: "800" },
-  headerMark: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(99,102,241,0.2)", borderWidth: 1, borderColor: "rgba(129,140,248,0.3)" },
-  headerMarkText: { color: palette.cyan, fontWeight: "800", fontSize: 17 },
   subtitle: { marginTop: 14, marginBottom: 16, color: palette.secondary, fontSize: 12 },
   notice: { padding: 14, marginBottom: 14, borderRadius: 15, backgroundColor: "rgba(245,158,11,0.07)", borderWidth: 1, borderColor: "rgba(245,158,11,0.18)" },
   noticeTitle: { color: COLORS.orange, fontSize: 14, fontWeight: "700" },
@@ -431,9 +424,6 @@ const styles = StyleSheet.create({
   inputWrap: { width: 122, height: 44, flexDirection: "row", alignItems: "center", paddingHorizontal: 9, borderRadius: 10, backgroundColor: COLORS.background, borderWidth: 1, borderColor: COLORS.border },
   input: { flex: 1, minWidth: 0, color: palette.white, fontSize: 14, textAlign: "right" },
   inputUnit: { marginLeft: 6, color: palette.muted, fontSize: 12 },
-  errorCard: { padding: 13, marginTop: 12, borderRadius: 14, backgroundColor: "rgba(239,68,68,0.08)", borderWidth: 1, borderColor: "rgba(239,68,68,0.2)" },
-  errorTitle: { color: COLORS.red, fontSize: 13, fontWeight: "700" },
-  errorText: { marginTop: 4, color: palette.secondary, fontSize: 12, lineHeight: 18 },
   savedMessage: { marginTop: 10, color: COLORS.green, fontSize: 12 },
   saveButton: { minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 14, borderRadius: 12, backgroundColor: COLORS.blue, borderWidth: 1, borderColor: COLORS.blue },
   saveButtonText: { color: palette.white, fontSize: 14, fontWeight: "700" },

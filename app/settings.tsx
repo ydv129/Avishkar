@@ -187,28 +187,38 @@ function SettingsView({
           <View><Text style={styles.sectionTitle}>Device Names</Text><Text style={styles.sectionCaption}>Names are saved on this device</Text></View>
         </View>
         <View style={styles.gatewayCard}>
-          {devices.length > 0 ? devices.map((device, index) => (
-            <View key={device.id} style={[styles.nameRow, index > 0 && styles.separator]}>
-              <View style={styles.nameInputCopy}>
-                <Text style={styles.gatewayTitle}>
-                  {deviceNames[normalizeDeviceNameKey(device.macAddress)] || device.identity.name}
-                </Text>
-                <Text style={styles.gatewayCaption}>{device.ipAddress}</Text>
-                <TextInput
-                  value={nameDrafts[normalizeDeviceNameKey(device.macAddress)] ?? deviceNames[normalizeDeviceNameKey(device.macAddress)] ?? ""}
-                  onChangeText={(value) => setNameDrafts((current) => ({ ...current, [normalizeDeviceNameKey(device.macAddress)]: value }))}
-                  placeholder={device.identity.name}
-                  placeholderTextColor={COLORS.secondary}
-                  style={styles.nameInput}
-                  accessibilityLabel={`Edit name for ${device.ipAddress}`}
-                />
+          {devices.length > 0 ? devices.map((device, index) => {
+            const macKey = normalizeDeviceNameKey(device.macAddress);
+            const hasMac = Boolean(macKey);
+            return (
+              <View key={device.id} style={[styles.nameRow, index > 0 && styles.separator]}>
+                <View style={styles.nameInputCopy}>
+                  <Text style={styles.gatewayTitle}>
+                    {(hasMac ? deviceNames[macKey] : undefined) || device.identity.name}
+                  </Text>
+                  <Text style={styles.gatewayCaption}>{device.ipAddress || "IP not reported"}</Text>
+                  {hasMac ? (
+                    <TextInput
+                      value={nameDrafts[macKey] ?? deviceNames[macKey] ?? ""}
+                      onChangeText={(value) => setNameDrafts((current) => ({ ...current, [macKey]: value }))}
+                      placeholder={device.identity.name}
+                      placeholderTextColor={COLORS.secondary}
+                      style={styles.nameInput}
+                      accessibilityLabel={`Edit name for ${device.ipAddress || macKey}`}
+                    />
+                  ) : (
+                    <Text style={styles.gatewayCaption}>MAC address required to save a custom name.</Text>
+                  )}
+                </View>
+                {hasMac ? (
+                  <View style={styles.nameActions}>
+                    <Pressable onPress={() => void persistDeviceName(device)}><Text style={styles.viewAll}>Save</Text></Pressable>
+                    <Pressable onPress={() => void persistDeviceName(device, true)}><Text style={styles.resetText}>Reset</Text></Pressable>
+                  </View>
+                ) : null}
               </View>
-              <View style={styles.nameActions}>
-                <Pressable onPress={() => void persistDeviceName(device)}><Text style={styles.viewAll}>Save</Text></Pressable>
-                <Pressable onPress={() => void persistDeviceName(device, true)}><Text style={styles.resetText}>Reset</Text></Pressable>
-              </View>
-            </View>
-          )) : <Text style={styles.gatewayCaption}>{loading ? "Loading discovered devices…" : "No live devices available to rename."}</Text>}
+            );
+          }) : <Text style={styles.gatewayCaption}>{loading ? "Loading discovered devices…" : "No live devices available to rename."}</Text>}
         </View>
 
         <View style={styles.sectionHeader}>
@@ -267,26 +277,6 @@ function SettingsView({
         ) : null}
 
         <View style={styles.sectionHeader}>
-          <View><Text style={styles.sectionTitle}>SIM monitor</Text><Text style={styles.sectionCaption}>Future scope; manual controls only in this build</Text></View>
-        </View>
-        <View style={styles.simCard}>
-          <View style={styles.simRow}>
-            <View style={styles.warningIcon}><AppIcon name="notifications-active" color={COLORS.orange} size={21} /></View>
-            <View style={styles.simCopy}>
-              <Text style={styles.simTitle}>Warning Only</Text>
-              <Text style={styles.simCaption}>NetGuard never blocks mobile data automatically.</Text>
-            </View>
-            <View style={styles.warningBadge}><Text style={styles.warningBadgeText}>MANUAL</Text></View>
-          </View>
-          <Link href="/sim_bypass" asChild>
-            <Pressable style={({ pressed }) => [styles.manualButton, pressed && styles.pressed]}>
-              <Text style={styles.manualButtonText}>Open manual mobile data controls</Text>
-              <AppIcon name="arrow-forward" color={COLORS.white} size={18} />
-            </Pressable>
-          </Link>
-        </View>
-
-        <View style={styles.sectionHeader}>
           <View><Text style={styles.sectionTitle}>Device permissions</Text><Text style={styles.sectionCaption}>Required access for supported features</Text></View>
         </View>
         <View style={styles.permissionCard}>
@@ -319,40 +309,22 @@ export default function Settings() {
   return <SettingsView refreshKey={refreshKey} intervalSeconds={intervalSeconds} setRefreshInterval={setRefreshInterval} />;
 }
 
-const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, indigo: COLORS.blue, cyan: COLORS.gold };
+const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, cyan: COLORS.gold };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", padding: 16, paddingTop: 16, paddingBottom: 36 },
   content: { width: "100%", maxWidth: 820 },
-  header: { flexDirection: "row", alignItems: "center", gap: 12 },
-  back: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: "rgba(255,255,255,0.09)" },
-  backGlyph: { color: palette.white, fontSize: 28, lineHeight: 31 },
-  headerCopy: { flex: 1 },
-  kicker: { color: COLORS.secondary, fontSize: 12, fontWeight: "800", letterSpacing: 1.2 },
   title: { marginTop: 0, color: palette.white, fontSize: 23, fontWeight: "800" },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 9, marginBottom: 6 },
   monitorControlIntro: { marginTop: 12 },
   monitorControlTitle: { color: palette.white, fontSize: 20, fontWeight: "800" },
-  headerMark: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(99,102,241,0.2)", borderWidth: 1, borderColor: "rgba(129,140,248,0.3)" },
-  headerMarkText: { color: palette.cyan, fontWeight: "800", fontSize: 17 },
   subtitle: { marginTop: 14, marginBottom: 18, color: palette.secondary, fontSize: 12 },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 17, marginBottom: 10 },
   sectionTitle: { color: palette.white, fontSize: 15, fontWeight: "700" },
   sectionCaption: { marginTop: 4, color: palette.muted, fontSize: 12, lineHeight: 17 },
-  errorCard: { padding: 13, borderRadius: 14, backgroundColor: "rgba(239,68,68,0.08)", borderWidth: 1, borderColor: "rgba(239,68,68,0.2)" },
-  errorTitle: { color: COLORS.red, fontSize: 14, fontWeight: "700" },
-  errorText: { marginTop: 4, color: palette.secondary, fontSize: 12 },
   gatewayCard: { padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
-  gatewayRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  gatewayIcon: { width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(26,86,219,0.18)" },
-  gatewayGlyph: { color: "#A5B4FC", fontSize: 21 },
-  gatewayCopy: { flex: 1 },
   gatewayTitle: { color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
   gatewayCaption: { marginTop: 4, color: palette.muted, fontSize: 12 },
-  stateBadge: { paddingHorizontal: 8, paddingVertical: 6, borderRadius: 99, backgroundColor: "rgba(245,158,11,0.09)" },
-  stateBadgeGood: { backgroundColor: "rgba(34,197,94,0.09)" },
-  stateBadgeText: { color: COLORS.orange, fontSize: 12, fontWeight: "800" },
-  stateBadgeTextGood: { color: COLORS.green },
   separator: { height: 1, marginVertical: 12, backgroundColor: "rgba(255,255,255,0.08)" },
   detailRow: { flexDirection: "row", justifyContent: "space-between", gap: 10 },
   detailLabel: { color: palette.secondary, fontSize: 13 },
@@ -378,17 +350,6 @@ const styles = StyleSheet.create({
   integrityNote: { color: palette.secondary, fontSize: 12, lineHeight: 18 },
   permissionError: { padding: 11, marginTop: 10, borderRadius: 12, backgroundColor: "rgba(239,68,68,0.08)" },
   permissionErrorText: { color: COLORS.red, fontSize: 12 },
-  simCard: { padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
-  simRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  warningIcon: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(249,115,22,0.12)" },
-  warningGlyph: { color: "#FCD34D", fontSize: 17, fontWeight: "800" },
-  simCopy: { flex: 1 },
-  simTitle: { color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
-  simCaption: { marginTop: 4, color: palette.muted, fontSize: 12, lineHeight: 17 },
-  warningBadge: { paddingHorizontal: 7, paddingVertical: 5, borderRadius: 99, backgroundColor: "rgba(245,158,11,0.09)" },
-  warningBadgeText: { color: COLORS.orange, fontSize: 12, fontWeight: "800", letterSpacing: 0.6 },
-  manualButton: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 13, borderRadius: 12, backgroundColor: COLORS.blue, borderWidth: 1, borderColor: COLORS.blue },
-  manualButtonText: { color: COLORS.white, fontSize: 13, fontWeight: "700" },
   permissionCard: { paddingHorizontal: 16, paddingTop: 3, paddingBottom: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   permissionRow: { minHeight: 39, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   permissionLabel: { color: palette.secondary, fontSize: 13 },

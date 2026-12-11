@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
@@ -22,7 +23,7 @@ class QueueTests(unittest.TestCase):
                 with patch.object(sync, "_post_payload", side_effect=URLError("offline")):
                     self.assertFalse(sync.flush_pending())
 
-                with sqlite3.connect(queue_path) as connection:
+                with closing(sqlite3.connect(queue_path)) as connection:
                     self.assertEqual(
                         connection.execute("SELECT COUNT(*) FROM pending_payloads").fetchone()[0],
                         1,
@@ -31,7 +32,7 @@ class QueueTests(unittest.TestCase):
                 with patch.object(sync, "_post_payload"):
                     self.assertTrue(sync.flush_pending())
 
-                with sqlite3.connect(queue_path) as connection:
+                with closing(sqlite3.connect(queue_path)) as connection:
                     self.assertEqual(
                         connection.execute("SELECT COUNT(*) FROM pending_payloads").fetchone()[0],
                         0,

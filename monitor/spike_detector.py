@@ -14,7 +14,6 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-ROUTINE_WINDOW_S = 300
 BUCKET_S = 5
 SPIKE_LIMIT_BYTES = 10 * 1024 * 1024
 COOLDOWN_S = 60
@@ -27,8 +26,8 @@ DISCOVERY_START_S = 15
 UPLOAD_CONTROL_START_S = 35
 WIFI_CONNECT_ATTEMPTS = 3
 WIFI_CONNECT_RETRY_DELAY_S = 5
-WIFI_IFACE = "wlan0"
-WIFI_CONNECTION = "Nick Lappy"
+WIFI_IFACE = os.environ.get("WIFI_IFACE", "wlan0")
+WIFI_CONNECTION = os.environ.get("WIFI_CONNECTION", "Nick Lappy")
 API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
 STATS_ENDPOINT = os.environ.get("NETGUARD_STATS_ENDPOINT", "").rstrip("/")
 API_KEY = os.environ.get("NETGUARD_API_KEY") or os.environ.get("EXPO_PUBLIC_NETGUARD_API_KEY", "")
@@ -335,6 +334,7 @@ def _managed_window(
     upload_at = min(started + UPLOAD_CONTROL_START_S, deadline)
     next_control_check = started + CONTROL_POLL_INTERVAL_S
     discovered = False
+    uploaded = False
     delivered = False
     while True:
         now = time.monotonic()
@@ -344,8 +344,9 @@ def _managed_window(
             except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 print(f"[monitor] managed-mode device discovery failed: {error}", flush=True)
             discovered = True
-        if now >= upload_at:
+        if not uploaded and now >= upload_at:
             delivered = flush_pending() or delivered
+            uploaded = True
         if now >= next_control_check:
             status, observed_status = _get_control_status()
             _handle_control_status(status, observed_status)
@@ -358,7 +359,7 @@ def _managed_window(
         next_event = min(deadline, discovery_at if not discovered else deadline)
         if next_control_check > now:
             next_event = min(next_event, next_control_check)
-        if upload_at > now:
+        if not uploaded and upload_at > now:
             next_event = min(next_event, upload_at)
         time.sleep(min(max(0.0, next_event - now), remaining))
 

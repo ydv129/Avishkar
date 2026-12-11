@@ -236,6 +236,7 @@ class RuntimeWindowTests(unittest.TestCase):
         self.assertEqual(CONTROL_POLL_INTERVAL_S, 180)
         self.assertEqual(events[0], ("discover", DISCOVERY_START_S))
         self.assertEqual(events[1], ("upload", UPLOAD_CONTROL_START_S))
+        self.assertEqual([event for event in events if event[0] == "upload"], [("upload", UPLOAD_CONTROL_START_S)])
         self.assertNotIn(("control", 0.0), events)
 
     def test_stopped_managed_mode_returns_when_start_is_observed(self) -> None:

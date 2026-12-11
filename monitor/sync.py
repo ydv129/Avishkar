@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
@@ -58,11 +59,12 @@ def _enqueue(payload: dict[str, Any]) -> None:
     if not isinstance(event_id, str) or not event_id:
         raise ValueError("Queued payload is missing its event ID")
     encoded = json.dumps(payload, separators=(",", ":"))
-    with _open_queue() as connection:
-        connection.execute(
-            "INSERT OR IGNORE INTO pending_payloads (event_id, payload) VALUES (?, ?)",
-            (event_id, encoded),
-        )
+    with closing(_open_queue()) as connection:
+        with connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO pending_payloads (event_id, payload) VALUES (?, ?)",
+                (event_id, encoded),
+            )
 
 
 def queue_payload(payload: dict[str, Any]) -> None:
@@ -72,35 +74,22 @@ def queue_payload(payload: dict[str, Any]) -> None:
 def _flush_pending() -> bool:
     if not QUEUE_PATH.is_file():
         return True
-    with _open_queue() as connection:
-        while True:
-            row = connection.execute(
-                "SELECT id, payload FROM pending_payloads ORDER BY id LIMIT 1"
-            ).fetchone()
-            if row is None:
-                return True
-            try:
-                payload = json.loads(row[1])
-                _post_payload(payload)
-            except (URLError, TimeoutError, OSError, RuntimeError, ValueError) as error:
-                print(f"[sync] queued payload retry failed: {error}", flush=True)
-                return False
-            connection.execute("DELETE FROM pending_payloads WHERE id = ?", (row[0],))
+    with closing(_open_queue()) as connection:
+        with connection:
+            while True:
+                row = connection.execute(
+                    "SELECT id, payload FROM pending_payloads ORDER BY id LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    return True
+                try:
+                    payload = json.loads(row[1])
+                    _post_payload(payload)
+                except (URLError, TimeoutError, OSError, RuntimeError, ValueError) as error:
+                    print(f"[sync] queued payload retry failed: {error}", flush=True)
+                    return False
+                connection.execute("DELETE FROM pending_payloads WHERE id = ?", (row[0],))
 
 
 def flush_pending() -> bool:
     return _flush_pending()
-
-
-def deliver_payload(payload: dict[str, Any]) -> bool:
-    if not _flush_pending():
-        _enqueue(payload)
-        return False
-    try:
-        _post_payload(payload)
-    except (URLError, TimeoutError, OSError, RuntimeError, ValueError) as error:
-        print(f"[sync] cloud delivery failed; queueing payload: {error}", flush=True)
-        _enqueue(payload)
-        return False
-    print(f"[sync] delivered event {payload.get('event_id', '')}", flush=True)
-    return True

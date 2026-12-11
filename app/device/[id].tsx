@@ -344,21 +344,12 @@ export default function DeviceDetailRoute() {
   return <DeviceDetails />;
 }
 
-const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, indigo: COLORS.blue, cyan: COLORS.gold };
+const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", padding: 16, paddingTop: 16, paddingBottom: 36 },
   content: { width: "100%", maxWidth: 820 },
-  header: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 16 },
-  back: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: "rgba(255,255,255,0.09)" },
-  backGlyph: { color: palette.white, fontSize: 28, lineHeight: 31 },
-  headerCopy: { flex: 1 },
-  kicker: { color: "#A5B4FC", fontSize: 8, fontWeight: "800", letterSpacing: 1.5 },
   title: { marginTop: 0, color: palette.white, fontSize: 20, fontWeight: "800" },
-  avatar: { width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 21, borderWidth: 1 },
-  avatarText: { fontSize: 16, fontWeight: "800" },
-  errorCard: { padding: 13, marginBottom: 12, borderRadius: 13, backgroundColor: "rgba(239,68,68,0.08)", borderWidth: 1, borderColor: "rgba(239,68,68,0.2)" },
-  errorText: { color: COLORS.red, fontSize: 12 },
   stateCard: { minHeight: 130, alignItems: "center", justifyContent: "center", gap: 10, padding: 18, borderRadius: 16, backgroundColor: COLORS.card },
   stateTitle: { color: palette.white, fontSize: 12, fontWeight: "700" },
   stateText: { color: palette.secondary, fontSize: 12, lineHeight: 18, textAlign: "center" },
@@ -370,9 +361,6 @@ const styles = StyleSheet.create({
   monitorStoppedPill: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 99, backgroundColor: "rgba(239,68,68,0.1)", borderWidth: 1, borderColor: "rgba(239,68,68,0.28)" },
   monitorStoppedText: { color: "#FCA5A5", fontSize: 10, fontWeight: "800", textAlign: "right" },
   monitorPaused: { marginTop: 12, color: COLORS.orange, fontSize: 13, fontWeight: "700" },
-  notice: { padding: 16, marginTop: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.orange },
-  noticeTitle: { color: COLORS.orange, fontSize: 13, fontWeight: "700" },
-  noticeBody: { marginTop: 7, color: palette.secondary, fontSize: 12, lineHeight: 18 },
   metricsCard: { padding: 16, marginTop: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.blue },
   metricLabel: { color: palette.muted, fontSize: 12, fontWeight: "800", letterSpacing: 0.5 },
   total: { marginTop: 5, marginBottom: 13, color: palette.white, fontSize: 25, fontWeight: "800" },
@@ -405,5 +393,4 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.82 },
   titleRow: { width: "100%", flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 14 },
   metricHeading: { flexDirection: "row", alignItems: "center", gap: 7 },
-  noticeTitleRow: { flexDirection: "row", alignItems: "center", gap: 7 },
 });

@@ -71,20 +71,24 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
     };
   }, [refreshKey]);
 
-  const samples = aggregateDeviceSamples(devices);
-  const chartHistory = useMemo(() => samples.slice(-7).map((sample, index, entries) => {
-    const absoluteIndex = samples.length - entries.length + index;
-    const previous = samples[absoluteIndex - 1];
-    const elapsed = previous ? (sample.at - previous.at) / 1000 : 0;
-    const delta = previous && sample.bytesTotal >= previous.bytesTotal
-      ? sample.bytesTotal - previous.bytesTotal
-      : 0;
-    return {
-      ...sample,
-      totalSpeedKBps: elapsed > 0 ? delta / elapsed / 1024 : 0,
-      liveSpeedKBps: sample.liveKbps / 8,
-    };
-  }), [devices]);
+  const samples = useMemo(() => aggregateDeviceSamples(devices), [devices]);
+  const recentSamples = useMemo(() => {
+    const entries = samples.slice(-20);
+    return entries.map((sample, index) => {
+      const absoluteIndex = samples.length - entries.length + index;
+      const previous = samples[absoluteIndex - 1];
+      const elapsed = previous ? (sample.at - previous.at) / 1000 : 0;
+      const delta = previous && sample.bytesTotal >= previous.bytesTotal
+        ? sample.bytesTotal - previous.bytesTotal
+        : 0;
+      return {
+        ...sample,
+        totalSpeedKBps: elapsed > 0 ? delta / elapsed / 1024 : 0,
+        liveSpeedKBps: sample.liveKbps / 8,
+      };
+    });
+  }, [samples]);
+  const chartHistory = recentSamples.slice(-7);
   const total = devices.some((device) => device.bytesTotal !== null)
     ? devices.reduce((sum, device) => sum + (device.bytesTotal ?? 0), 0)
     : null;
@@ -184,7 +188,7 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
           <AppIcon name="history" size={20} color={COLORS.gold} />
         </View>
         <View style={styles.historyCard}>
-          {chartHistory.length > 0 ? chartHistory.slice(-20).reverse().map((entry) => (
+          {recentSamples.length > 0 ? recentSamples.slice().reverse().map((entry) => (
             <View key={entry.at} style={styles.historyRow}>
               <Text style={styles.historyTime}>{new Date(entry.at).toLocaleTimeString()}</Text>
               <Text style={styles.historyValue}>Cumulative WAN {formatBytes(entry.bytesTotal)}</Text>
@@ -204,43 +208,18 @@ export default function Graph() {
   return <GraphScreen refreshKey={refreshKey} intervalSeconds={intervalSeconds} />;
 }
 
-const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, indigo: COLORS.blue, cyan: COLORS.gold, blue: COLORS.blue, gold: COLORS.gold };
+const palette = { background: COLORS.background, white: COLORS.white, muted: COLORS.secondary, secondary: COLORS.secondary, gold: COLORS.gold };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", padding: 16, paddingTop: 16, paddingBottom: 36 },
   content: { width: "100%", maxWidth: 820 },
-  header: { flexDirection: "row", alignItems: "center", gap: 12 },
-  back: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: "rgba(255,255,255,0.09)" },
-  backGlyph: { color: palette.white, fontSize: 28, lineHeight: 31 },
-  headerCopy: { flex: 1 },
-  kicker: { color: "#A5B4FC", fontSize: 8, fontWeight: "800", letterSpacing: 1.5 },
   title: { marginTop: 0, marginBottom: 8, color: palette.white, fontSize: 23, fontWeight: "800", letterSpacing: -0.5 },
-  headerMark: { width: 38, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "rgba(99,102,241,0.2)", borderWidth: 1, borderColor: "rgba(129,140,248,0.3)" },
-  headerMarkText: { color: palette.cyan, fontWeight: "800", fontSize: 17 },
   subtitle: { marginTop: 14, marginBottom: 19, color: palette.secondary, fontSize: 12 },
   devicePanel: { padding: 16, marginBottom: 14, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   devicePanelTitle: { marginBottom: 10, color: "#E2E8F0", fontSize: 14, fontWeight: "700" },
   devicePanelEmpty: { paddingVertical: 12, color: palette.muted, fontSize: 12 },
-  errorCard: { padding: 13, marginBottom: 14, borderRadius: 14, backgroundColor: "rgba(239,68,68,0.08)", borderWidth: 1, borderColor: "rgba(239,68,68,0.2)" },
-  errorTitle: { color: "#FCA5A5", fontSize: 12, fontWeight: "700" },
-  errorText: { marginTop: 4, color: palette.secondary, fontSize: 12, lineHeight: 18 },
-  hero: { overflow: "hidden", padding: 20, borderRadius: 16, backgroundColor: COLORS.darkBlue, borderWidth: 1, borderColor: "rgba(26,86,219,0.35)" },
-  heroGlow: { position: "absolute", top: -90, right: -40, width: 200, height: 200, borderRadius: 100, backgroundColor: "rgba(34,211,238,0.07)" },
-  eyebrow: { color: "#A5B4FC", fontSize: 8, fontWeight: "800", letterSpacing: 1.5 },
-  total: { marginTop: 9, color: palette.white, fontSize: 35, fontWeight: "800", letterSpacing: -1 },
-  totalCaption: { marginTop: 3, color: palette.secondary, fontSize: 12 },
-  totalsRow: { flexDirection: "row", gap: 34, marginTop: 21, paddingTop: 15, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.1)" },
-  liveSpeedRow: { gap: 6, paddingTop: 14, marginTop: 14, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.1)" },
-  liveSpeedLabel: { color: palette.muted, fontSize: 12, fontWeight: "800", letterSpacing: 0.8 },
-  liveSpeedValue: { color: "#C7D2FE", fontSize: 12, fontWeight: "700" },
-  totalBlock: { flexDirection: "row", alignItems: "center", gap: 9 },
   legendDot: { width: 8, height: 8, borderRadius: 4 },
-  downDot: { backgroundColor: palette.indigo },
-  upDot: { backgroundColor: palette.cyan },
   totalDot: { backgroundColor: COLORS.blue },
-  idleDot: { backgroundColor: COLORS.orange },
-  legendLabel: { color: palette.muted, fontSize: 12, fontWeight: "800", letterSpacing: 0.8 },
-  directionValue: { marginTop: 4, color: "#F1F5F9", fontSize: 16, fontWeight: "700" },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 24, marginBottom: 11 },
   sectionTitle: { color: palette.white, fontSize: 15, fontWeight: "700" },
   sectionCaption: { marginTop: 4, color: palette.muted, fontSize: 12 },
@@ -248,23 +227,10 @@ const styles = StyleSheet.create({
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: COLORS.gold },
   liveText: { color: COLORS.gold, fontSize: 12, fontWeight: "800", letterSpacing: 0.7 },
   chartCard: { padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
-  chart: { height: 195, flexDirection: "row", alignItems: "flex-end", gap: 7, paddingTop: 22 },
-  chartColumn: { flex: 1, minWidth: 0, height: "100%", alignItems: "center", justifyContent: "flex-end", gap: 8 },
-  barValue: { maxWidth: "100%", color: palette.muted, fontSize: 12 },
-  barTrack: { width: "74%", height: 118, justifyContent: "flex-end", overflow: "hidden", borderTopLeftRadius: 7, borderTopRightRadius: 7, borderBottomWidth: 1, borderBottomColor: "rgba(148,163,184,0.18)", backgroundColor: "rgba(99,102,241,0.08)" },
-  barFill: { width: "100%", borderTopLeftRadius: 7, borderTopRightRadius: 7, backgroundColor: "rgba(99,102,241,0.68)" },
-  barAccent: { position: "absolute", bottom: 0, width: "100%", borderTopLeftRadius: 6, borderTopRightRadius: 6, backgroundColor: "rgba(34,211,238,0.78)" },
-  barLabel: { maxWidth: "100%", color: palette.secondary, fontSize: 12 },
   chartLegend: { flexDirection: "row", alignItems: "center", gap: 7, paddingVertical: 14, marginTop: 7, borderTopWidth: 1, borderTopColor: COLORS.border },
   chartLegendText: { marginRight: 9, color: palette.secondary, fontSize: 12 },
-  interfaceList: { paddingBottom: 4 },
-  interfaceRow: { minHeight: 42, flexDirection: "row", alignItems: "center", gap: 10 },
-  rowDivider: { borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.07)" },
-  interfaceName: { flex: 1, color: "#E2E8F0", fontSize: 12, fontWeight: "700" },
-  interfaceValue: { color: palette.muted, fontSize: 12 },
   emptyState: { minHeight: 230, alignItems: "center", justifyContent: "center", gap: 11 },
   emptyIcon: { width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 15, backgroundColor: "rgba(26,86,219,0.16)" },
-  emptyIconText: { color: "#A5B4FC", fontSize: 23 },
   emptyTitle: { color: "#E2E8F0", fontSize: 12, fontWeight: "700" },
   emptyCaption: { maxWidth: 260, color: palette.muted, fontSize: 12, textAlign: "center", lineHeight: 18 },
   metricsRow: { flexDirection: "row", gap: 12, marginBottom: 18 },

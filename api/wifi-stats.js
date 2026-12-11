@@ -9,7 +9,7 @@ const MAC_PATTERN = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 
 async function sendPushBestEffort(title, body, data) {
     try {
-        const { sendPushNotification } = await import("../src/cloud/push");
+        const { sendPushNotification } = await import("../src/server/push.js");
         await sendPushNotification(title, body, data);
         return true;
     }

@@ -213,7 +213,6 @@ const styles = StyleSheet.create({
   status: { flexDirection: "row", alignItems: "center", gap: 6 },
   statusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: COLORS.gold },
   statusText: { color: COLORS.gold, fontSize: 12, fontWeight: "700" },
-  source: { marginTop: 6, color: COLORS.secondary, fontSize: 12 },
   divider: { height: 1, marginTop: 12, backgroundColor: COLORS.gold },
   graphContainer: { flexDirection: "row", alignItems: "stretch", minHeight: 170 },
   axisLabels: { width: 40, height: 132, justifyContent: "space-between", paddingVertical: 2 },

@@ -20,6 +20,13 @@ import { normalizeDeviceNameKey } from "./_components/preferences";
 import { useAutoRefresh } from "./_components/useAutoRefresh";
 import type { UsageMonitorState } from "../src/features/wifi-monitor/usageAlerts";
 
+type DashboardAlert = {
+  id: string;
+  title: string;
+  body: string;
+  at: number;
+};
+
 export type DeviceInfo = {
   id: string;
   ipAddress: string;
@@ -77,12 +84,6 @@ export type DeviceIdentity = {
   vendorHint: string;
   category: DeviceCategory;
 };
-
-export type BandwidthInfo = {
-  receivedBytes: number;
-  sentBytes: number;
-  interfaceName: string;
-} | null;
 
 type DashboardData = {
   loading: boolean;
@@ -192,10 +193,6 @@ export const deviceCategoryColor = (category: DeviceCategory): { background: str
   }
 };
 
-export const remoteSourceLabel = (baseUrl: string): string => {
-  return baseUrl ? "Connected - Main Network" : "Disconnected";
-};
-
 export const parseDevices = (payload: unknown): ReadonlyArray<DeviceInfo> =>
   entriesFrom(payload, "devices").flatMap((value): ReadonlyArray<DeviceInfo> => {
     const record = asRecord(value);
@@ -221,6 +218,7 @@ export const parseDevices = (payload: unknown): ReadonlyArray<DeviceInfo> =>
       return [{ at, bytesTotal, dailyBytes, liveKbps }];
     }).sort((left, right) => left.at - right.at);
     const liveKbps = record.live_kbps ?? record.liveKbps;
+    const dailyBytes = numberField(record, "daily_bytes", "dailyBytes");
     return [{
       id: macAddress || ipAddress,
       ipAddress,
@@ -230,11 +228,13 @@ export const parseDevices = (payload: unknown): ReadonlyArray<DeviceInfo> =>
         : typeof record.reachable === "boolean" ? record.reachable : null,
       hostname,
       bytesTotal: numberField(record, "bytes_total", "bytesTotal", "bytes"),
-      dailyBytes: numberField(record, "daily_bytes", "dailyBytes"),
+      dailyBytes,
       liveKbps: typeof liveKbps === "number" && Number.isFinite(liveKbps) && liveKbps >= 0
         ? liveKbps
         : null,
-      warn: typeof record.warn === "boolean" ? record.warn : false,
+      warn: typeof record.warn === "boolean"
+        ? record.warn
+        : (dailyBytes !== null && dailyBytes >= 2 * 1024 ** 3),
       firstSeen: stringField(record, "first_seen", "firstSeen") || null,
       lastSeen: stringField(record, "last_seen", "lastSeen") || null,
       samples,
@@ -305,35 +305,25 @@ export const aggregateDeviceSamples = (
   return [...aggregate.values()].sort((left, right) => left.at - right.at);
 };
 
-const bandwidthCounters = (value: unknown): Omit<NonNullable<BandwidthInfo>, "interfaceName"> | null => {
-  const record = asRecord(value);
-  if (!record) return null;
-  const receivedBytes = numberField(record, "received_bytes", "rx_bytes");
-  const sentBytes = numberField(record, "transmitted_bytes", "sent_bytes", "tx_bytes");
-  if (receivedBytes === null || sentBytes === null) return null;
-  return { receivedBytes, sentBytes };
-};
-
-export const parseBandwidth = (payload: unknown): BandwidthInfo => {
-  const data = asRecord(payload);
-  const bandwidth = asRecord(data?.bandwidth);
-  const interfaceEntries = Array.isArray(bandwidth?.interfaces)
-    ? bandwidth.interfaces
-    : Array.isArray(data?.interfaces)
-      ? data.interfaces
-      : [];
-  const wlanEntry = interfaceEntries.find((entry) => {
-    const record = asRecord(entry);
-    const name = stringField(record ?? {}, "name", "interface", "iface");
-    return name === "wlan0";
+const parseBackendAlerts = (payload: unknown): ReadonlyArray<DashboardAlert> =>
+  entriesFrom(payload, "alerts").flatMap((value): ReadonlyArray<DashboardAlert> => {
+    const record = asRecord(value);
+    if (!record) return [];
+    const id = stringField(record, "id");
+    const eventType = stringField(record, "event_type");
+    const name = stringField(record, "name", "mac");
+    const bytes = numberField(record, "bytes");
+    const atRaw = stringField(record, "at");
+    const at = atRaw ? Date.parse(atRaw) : Number.NaN;
+    if (!id || !Number.isFinite(at)) return [];
+    const title = eventType === "spike_alert"
+      ? "Wi-Fi usage spike"
+      : eventType === "usage_limit"
+        ? "2 GB daily limit reached"
+        : "Network alert";
+    const body = `${name || "Device"}${bytes === null ? "" : ` · ${formatBytes(bytes)}`}`;
+    return [{ id, title, body, at }];
   });
-  const source = bandwidth?.wlan0 ?? wlanEntry ?? data?.wlan0;
-  const counters = bandwidthCounters(source);
-  if (!counters) return null;
-  const sourceRecord = asRecord(source);
-  const interfaceName = stringField(sourceRecord ?? {}, "name", "interface", "iface") || "wlan0";
-  return { interfaceName, ...counters };
-};
 
 export function DeviceRow({
   device,
@@ -541,7 +531,7 @@ function Dashboard({
     monitorStatus: "unknown",
   });
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
-  const [alerts, setAlerts] = useState<UsageMonitorState["recentAlerts"]>([]);
+  const [alerts, setAlerts] = useState<ReadonlyArray<DashboardAlert>>([]);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   useEffect(() => {
     const controller = new AbortController();
@@ -578,8 +568,15 @@ function Dashboard({
           monitorStatus,
         }));
         setLastUpdated(now);
+        const backendAlerts = parseBackendAlerts(usagePayload);
+        setAlerts(backendAlerts.slice(0, 2));
         void getUsageMonitorState().then((monitor) => {
-          setAlerts(monitor.recentAlerts.slice(0, 2));
+          if (controller.signal.aborted) return;
+          const combined = new Map<string, DashboardAlert>();
+          for (const alert of [...backendAlerts, ...monitor.recentAlerts]) {
+            combined.set(alert.id, alert);
+          }
+          setAlerts([...combined.values()].sort((left, right) => right.at - left.at).slice(0, 2));
         }).catch((caught: unknown) => {
           console.error("Unable to load recent usage alerts", caught);
         });
@@ -796,31 +793,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", paddingHorizontal: 16, paddingTop: 16, paddingBottom: 38 },
   content: { width: "100%", maxWidth: 820 },
-  header: { minHeight: 50, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-  brand: { flexDirection: "row", alignItems: "center", gap: 10 },
-  brandMark: {
-    width: 42, height: 42, borderRadius: 14, alignItems: "center", justifyContent: "center",
-    backgroundColor: "rgba(26,86,219,0.2)", borderWidth: 1, borderColor: "rgba(26,86,219,0.4)",
-  },
-  brandMarkText: { color: palette.cyan, fontSize: 20, fontWeight: "800" },
-  brandTitleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  brandTitle: { color: palette.white, fontSize: 17, fontWeight: "700" },
-  proBadge: {
-    overflow: "hidden", paddingHorizontal: 6, paddingVertical: 3, borderRadius: 5,
-    color: "#BFDBFE", backgroundColor: "rgba(26,86,219,0.18)", fontSize: 12, fontWeight: "800", letterSpacing: 0.8,
-  },
-  brandCaption: { marginTop: 4, color: palette.muted, fontSize: 12, fontWeight: "700", letterSpacing: 1.4 },
-  statusPill: {
-    minHeight: 32, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 10,
-    borderRadius: 99, backgroundColor: "rgba(255,255,255,0.05)", borderWidth: 1, borderColor: palette.border,
-  },
-  statusOnline: { backgroundColor: "rgba(16,185,129,0.1)", borderColor: "rgba(16,185,129,0.26)" },
-  statusOffline: { backgroundColor: "rgba(239,68,68,0.08)", borderColor: "rgba(239,68,68,0.22)" },
-  statusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: "#F59E0B" },
-  statusDotOnline: { backgroundColor: palette.green },
-  statusDotOffline: { backgroundColor: palette.red },
-  statusText: { color: palette.secondary, fontSize: 12, fontWeight: "800", letterSpacing: 0.7 },
-  intro: { marginTop: 18, marginBottom: 18, color: palette.secondary, fontSize: 12 },
   title: { marginBottom: 7, color: palette.white, fontSize: 22, fontWeight: "800" },
   autoRefreshLabel: { marginTop: 16, color: "#DBEAFE", fontSize: 12, fontWeight: "700" },
   lastUpdated: { marginTop: 5, color: palette.secondary, fontSize: 12 },
@@ -829,67 +801,19 @@ const styles = StyleSheet.create({
   alertBody: { marginTop: 4, color: palette.secondary, fontSize: 12, lineHeight: 16 },
   alertTime: { color: palette.muted, fontSize: 11 },
   noAlerts: { paddingVertical: 12, color: palette.muted, fontSize: 13 },
-  errorBanner: {
-    flexDirection: "row", alignItems: "center", gap: 10, padding: 13, marginBottom: 16,
-    borderRadius: 14, backgroundColor: "rgba(239,68,68,0.08)", borderWidth: 1, borderColor: "rgba(239,68,68,0.2)",
-  },
-  errorMark: { color: "#FCA5A5", fontSize: 19, fontWeight: "800" },
-  errorCopy: { flex: 1 },
-  errorTitle: { color: "#FCA5A5", fontSize: 12, fontWeight: "700" },
-  errorMessage: { marginTop: 3, color: palette.secondary, fontSize: 12, lineHeight: 18 },
-  scopeNotice: {
-    padding: 13, marginTop: 10, borderRadius: 14, backgroundColor: "rgba(245,158,11,0.07)",
-    borderWidth: 1, borderColor: "rgba(245,158,11,0.18)",
-  },
-  scopeNoticeTitle: { color: COLORS.orange, fontSize: 14, fontWeight: "700" },
-  scopeNoticeBody: { marginTop: 5, color: palette.secondary, fontSize: 12, lineHeight: 18 },
   hero: {
     overflow: "hidden", padding: 20, borderRadius: 16, backgroundColor: COLORS.darkBlue,
     borderWidth: 1, borderColor: "rgba(26,86,219,0.42)", shadowColor: COLORS.blue,
     shadowOpacity: 0.28, shadowRadius: 22, shadowOffset: { width: 0, height: 10 }, elevation: 7,
   },
-  heroGlow: {
-    position: "absolute", top: -105, right: -40, width: 220, height: 220, borderRadius: 110,
-    backgroundColor: "rgba(26,86,219,0.12)",
-  },
-  usageHeading: { flexDirection: "row", alignItems: "center", gap: 9 },
-  usageTitle: { flex: 1, color: palette.white, fontSize: 17, fontWeight: "700" },
   usageValueLarge: { marginTop: 16, color: palette.white, fontSize: 34, fontWeight: "800" },
-  heroRule: { height: 1, marginTop: 18, backgroundColor: "rgba(148,163,184,0.2)" },
   liveSpeedRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 14 },
-  liveSpeedLabelRow: { flexDirection: "row", alignItems: "center", gap: 7 },
   liveSpeedLabel: { color: palette.secondary, fontSize: 13, fontWeight: "600" },
-  guardStatus: { marginTop: 12, color: palette.secondary, fontSize: 12 },
-  liveDotActive: { backgroundColor: COLORS.gold },
-  liveDotIdle: { backgroundColor: COLORS.orange },
-  liveTextActive: { color: COLORS.gold },
-  liveTextIdle: { color: COLORS.orange },
-  eyebrow: { color: COLORS.secondary, fontSize: 12, fontWeight: "800", letterSpacing: 1.2 },
-  heroMain: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 15, paddingVertical: 19 },
-  heroStatus: { color: palette.white, fontSize: 31, fontWeight: "800", letterSpacing: -0.8 },
   heroDetail: { marginTop: 6, color: palette.secondary, fontSize: 12 },
-  gatewayOrb: {
-    width: 78, height: 78, borderRadius: 39, alignItems: "center", justifyContent: "center",
-    backgroundColor: "rgba(26,86,219,0.1)", borderWidth: 1, borderColor: "rgba(26,86,219,0.4)",
-  },
-  gatewayOrbCore: {
-    width: 52, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center",
-    backgroundColor: "rgba(26,86,219,0.25)", borderWidth: 1, borderColor: "rgba(26,86,219,0.5)",
-  },
-  gatewayOrbOnline: { backgroundColor: "rgba(16,185,129,0.2)", borderColor: "rgba(52,211,153,0.5)" },
-  gatewayGlyph: { color: palette.cyan, fontSize: 27, fontWeight: "700" },
-  statRow: { minHeight: 61, flexDirection: "row", alignItems: "center", paddingTop: 12, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.1)" },
-  stat: { flex: 1, gap: 5 },
-  statValue: { color: palette.white, fontSize: 16, fontWeight: "800" },
-  statLabel: { color: palette.secondary, fontSize: 11, fontWeight: "700", letterSpacing: 0.75 },
-  statDivider: { width: 1, height: 28, marginHorizontal: 10, backgroundColor: "rgba(255,255,255,0.12)" },
   sectionHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 24, marginBottom: 11 },
   sectionTitle: { color: palette.white, fontSize: 16, fontWeight: "700" },
   sectionTitleRow: { flexDirection: "row", alignItems: "center", gap: 7 },
   sectionCaption: { marginTop: 4, color: palette.muted, fontSize: 12 },
-  liveTag: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 99, backgroundColor: "rgba(245,179,1,0.1)" },
-  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: COLORS.gold },
-  liveText: { color: COLORS.gold, fontSize: 12, fontWeight: "800", letterSpacing: 0.7 },
   card: { padding: 16, borderRadius: 16, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, shadowColor: "#000", shadowOpacity: 0.14, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 3 },
   deviceRow: { minHeight: 90, flexDirection: "row", alignItems: "center", gap: 11, paddingHorizontal: 10, paddingVertical: 12, marginVertical: 4, borderRadius: 14, borderWidth: 1 },
   deviceRowPressed: { opacity: 0.78 },
@@ -907,8 +831,6 @@ const styles = StyleSheet.create({
   deviceWarning: { marginTop: 4, color: COLORS.red, fontSize: 12, fontWeight: "800" },
   deviceWarningTitle: { marginBottom: 8, color: COLORS.red, fontSize: 14, fontWeight: "800" },
   routerWarningCard: { borderColor: "rgba(239,68,68,0.42)" },
-  deviceType: { marginTop: 4, fontSize: 12, fontWeight: "700" },
-  deviceSource: { marginTop: 3, color: palette.muted, fontSize: 12 },
   deviceStatusWrap: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
   deviceStatus: { color: palette.muted, fontSize: 12, fontWeight: "700" },
   deviceOnline: { color: "#6EE7B7" },
@@ -918,33 +840,9 @@ const styles = StyleSheet.create({
   deviceMonitorPaused: { marginTop: 5, color: COLORS.orange, fontSize: 12, fontWeight: "700" },
   emptyState: { minHeight: 158, alignItems: "center", justifyContent: "center", paddingVertical: 20 },
   emptyIcon: { width: 40, height: 40, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(99,102,241,0.15)" },
-  emptyGlyph: { color: "#A5B4FC", fontSize: 23 },
   emptyTitle: { marginTop: 11, color: "#E2E8F0", fontSize: 12, fontWeight: "700" },
-  emptyBody: { maxWidth: 260, marginTop: 5, color: palette.muted, fontSize: 12, lineHeight: 18, textAlign: "center" },
-  emptyLoader: { marginTop: 11 },
-  bandwidthTotals: { gap: 14, paddingTop: 16 },
-  usageTotalBlock: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  usageLabel: { color: palette.muted, fontSize: 12, fontWeight: "800", letterSpacing: 1 },
-  usageValue: { color: palette.white, fontSize: 17, fontWeight: "800", letterSpacing: -0.3 },
-  speedBlock: { gap: 6, paddingTop: 12, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.07)" },
   speedValue: { color: "#C7D2FE", fontSize: 14, fontWeight: "700" },
   idleSpeed: { color: COLORS.orange },
-  bandwidthList: { gap: 14, paddingTop: 16, paddingBottom: 15 },
-  interfaceRow: { gap: 6 },
-  interfaceLine: { flexDirection: "row", justifyContent: "space-between" },
-  interfaceTotals: { flexDirection: "row", justifyContent: "space-between", marginTop: 3 },
-  interfaceName: { color: palette.secondary, fontSize: 12, fontWeight: "600" },
-  interfaceBytes: { color: palette.muted, fontSize: 12 },
-  progressTrack: { height: 5, overflow: "hidden", borderRadius: 4, backgroundColor: "rgba(148,163,184,0.12)" },
-  progressFill: { height: "100%", borderRadius: 4, backgroundColor: palette.indigo },
-  chartEmpty: { minHeight: 116, alignItems: "center", justifyContent: "center", gap: 12 },
-  actionsGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: 10 },
-  action: { width: "48.5%", minHeight: 122, padding: 16, borderRadius: 16, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border },
   actionPressed: { backgroundColor: "#17264A", borderColor: "rgba(26,86,219,0.5)" },
-  actionTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 },
-  actionIcon: { width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(26,86,219,0.19)", borderWidth: 1, borderColor: "rgba(26,86,219,0.28)" },
-  actionTitle: { color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
-  actionCaption: { marginTop: 5, color: palette.muted, fontSize: 12, lineHeight: 16 },
-  footer: { marginTop: 23, color: palette.secondary, fontSize: 12, fontWeight: "700", letterSpacing: 1.2, textAlign: "center" },
   chartUnavailable: { minHeight: 160, padding: 16, color: palette.secondary, fontSize: 13, textAlign: "center", textAlignVertical: "center" },
 });
