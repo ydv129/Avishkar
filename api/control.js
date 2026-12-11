@@ -26,7 +26,22 @@ function formatControl(row) {
   };
 }
 
-async function readControl(sql) {
+async function ensureControlTable(sql) {
+  await sql`
+    CREATE TABLE IF NOT EXISTS control (
+      id integer PRIMARY KEY CHECK (id = 1),
+      status text NOT NULL CHECK (status IN ('START', 'STOPPED')),
+      "updatedAt" timestamptz NOT NULL DEFAULT now(),
+      "observedStatus" text CHECK ("observedStatus" IN ('START', 'STOPPED')),
+      "observedAt" timestamptz
+    )
+  `;
+  await sql`ALTER TABLE control ADD COLUMN IF NOT EXISTS "updatedAt" timestamptz NOT NULL DEFAULT now()`;
+  await sql`ALTER TABLE control ADD COLUMN IF NOT EXISTS "observedStatus" text`;
+  await sql`ALTER TABLE control ADD COLUMN IF NOT EXISTS "observedAt" timestamptz`;
+}
+
+async function queryControlRow(sql) {
   const rows = await sql`
     SELECT
       status,
@@ -38,6 +53,19 @@ async function readControl(sql) {
     LIMIT 1
   `;
   return rows[0] ?? null;
+}
+
+async function readControl(sql) {
+  try {
+    return await queryControlRow(sql);
+  } catch (error) {
+    const code = error && typeof error === "object" ? error.code : undefined;
+    if (code === "42P01" || code === "42703") {
+      await ensureControlTable(sql);
+      return await queryControlRow(sql);
+    }
+    throw error;
+  }
 }
 
 export default async function handler(req, res) {

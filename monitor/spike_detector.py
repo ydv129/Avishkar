@@ -429,7 +429,7 @@ def main() -> None:
             _managed_window(CONTROL_POLL_INTERVAL_S, flush_pending, wait_for_start=True)
             continue
         if status != "START":
-            time.sleep(CONTROL_POLL_INTERVAL_S)
+            _managed_window(MANAGED_WINDOW_S, flush_pending)
             continue
 
         try:

@@ -80,10 +80,13 @@ const parseControlResponse = (value: unknown): ControlResponse => {
   };
 };
 
-const controlErrorText = (error: unknown): string =>
-  error instanceof ControlError && error.status === 401
-    ? "The API key is incorrect. Check your app configuration."
-    : "Vercel is unreachable. Please try again.";
+const controlErrorText = (error: unknown): string => {
+  if (error instanceof ControlError) {
+    if (error.status === 401) return "The API key is incorrect. Check your app configuration.";
+    return error.message || `Control API error (${error.status})`;
+  }
+  return "Vercel is unreachable. Please try again.";
+};
 
 export function MonitorControl() {
   const [phase, setPhase] = useState<ControlPhase>("CHECKING");

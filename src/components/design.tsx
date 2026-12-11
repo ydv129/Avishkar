@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
-import { Animated, Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, Image, LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Link } from "expo-router";
 import { MaterialIcons } from "@expo/vector-icons";
 
@@ -36,10 +36,11 @@ export function LoadingSkeleton({ lines = 3 }: { lines?: number }) {
   const opacity = useRef(new Animated.Value(0.35)).current;
 
   useEffect(() => {
+    const useNativeDriver = Platform.OS !== "web";
     const animation = Animated.loop(
       Animated.sequence([
-        Animated.timing(opacity, { toValue: 0.8, duration: 700, useNativeDriver: true }),
-        Animated.timing(opacity, { toValue: 0.35, duration: 700, useNativeDriver: true }),
+        Animated.timing(opacity, { toValue: 0.8, duration: 700, useNativeDriver }),
+        Animated.timing(opacity, { toValue: 0.35, duration: 700, useNativeDriver }),
       ]),
     );
     animation.start();
