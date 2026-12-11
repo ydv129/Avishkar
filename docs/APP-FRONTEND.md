@@ -82,8 +82,10 @@ Implements a 6-phase remote control state machine against `/api/control`:
 - **`network`**:
   - Checks `navigator.onLine` on Web, then sends an authenticated `GET <base>/api/devices` (with a `5s` `AbortController`) and reports exact connection / HTTP error details.
 
-### [`design.tsx`](../src/components/design.tsx)
-Shared visual primitives using the dark palette (`#070D1F` background, `#101A33` cards, `#1A56DB` primary blue, `#F5B301` gold accent). Uses `useNativeDriver: Platform.OS !== "web"` on skeleton pulse animations so Web exports run without native animation warnings.
+### [`design.tsx`](../src/components/design.tsx) & [`telemetryHistory.ts`](../src/components/telemetryHistory.ts)
+- [`design.tsx`](../src/components/design.tsx) provides shared dark-theme tokens (`#070D1F` background, `#101A33` cards, `#1A56DB` primary blue, `#F5B301` gold accent), `AppHeader` (using `useRouter()` back navigation), `ActionChevron` (aligned `chevron-right` trailing pills for action rows/buttons), `LoadingSkeleton` (`useNativeDriver: Platform.OS !== "web"`), and `NetworkLineGraph`.
+- [`telemetryHistory.ts`](../src/components/telemetryHistory.ts) (`recordAndEnrichTelemetry()`) caches genuine observed `/api/usage` counter readings per MAC in `AsyncStorage` (`netguard.telemetry.samples.v1`, max 20 samples/device) and computes interval KB/s rates strictly from measured counter deltas so Home, Graph, Reports, and Device Detail screens share live sample history without fabricating data.
+- All navigation buttons use `router.push(...)` directly on `Pressable` components, and screens surface calm syncing/waiting indicators rather than displaying raw backend HTTP error messages to users.
 
 ---
 

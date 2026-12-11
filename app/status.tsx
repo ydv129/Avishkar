@@ -7,17 +7,16 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
-  mergeDeviceLists,
-  parseDevices,
+  mergeLiveDeviceLists,
   type DeviceInfo,
 } from "./index";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../src/components/design";
+import { AppHeader, AppIcon, COLORS, LoadingSkeleton } from "../src/components/design";
 import { normalizeDeviceNameKey, readDeviceNames } from "../src/components/preferences";
 import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 type StatusData = {
   loading: boolean;
-  error: string | null;
+  syncing: boolean;
   devices: ReadonlyArray<DeviceInfo>;
   totalBytes: number | null;
   routerConnected: boolean;
@@ -26,7 +25,7 @@ type StatusData = {
 function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; intervalSeconds: number }) {
   const [state, setState] = useState<StatusData>({
     loading: true,
-    error: null,
+    syncing: false,
     devices: [],
     totalBytes: null,
     routerConnected: false,
@@ -48,30 +47,24 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
     const load = async (): Promise<void> => {
       const { base, key } = apiConfig();
       if (!base || !key) {
-        setState({
-          loading: false,
-          error: "Mobile API configuration is missing",
-          devices: [],
-          totalBytes: null,
-          routerConnected: false,
-        });
+        setState((current) => ({ ...current, loading: false, syncing: true }));
         return;
       }
-      setState((current) => ({ ...current, error: null }));
+      setState((current) => ({ ...current, syncing: false }));
       try {
         const [devicePayload, usage] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
         if (controller.signal.aborted) return;
-        const devices = mergeDeviceLists(parseDevices(devicePayload), parseDevices(usage));
+        const devices = mergeLiveDeviceLists(devicePayload, usage);
         const measuredDevices = devices.filter((device) => device.bytesTotal !== null);
         const usageSource = typeof usage === "object" && usage !== null && !Array.isArray(usage)
           ? (usage as Record<string, unknown>).source
           : null;
         setState({
           loading: false,
-          error: null,
+          syncing: false,
           devices,
           totalBytes: measuredDevices.length
             ? measuredDevices.reduce((total, device) => total + (device.bytesTotal ?? 0), 0)
@@ -79,14 +72,14 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
           routerConnected: usageSource === "uno-wifi",
         });
       } catch (caught) {
+        console.warn("System status sync deferred:", caught);
         if (!controller.signal.aborted) {
-          setState({
+          setState((current) => ({
+            ...current,
             loading: false,
-            error: caught instanceof Error ? caught.message : "Unable to load system status",
-            devices: [],
-            totalBytes: null,
+            syncing: true,
             routerConnected: false,
-          });
+          }));
         }
       }
     };
@@ -102,25 +95,26 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={state.routerConnected ? "Connected - UNO-NetGuard" : state.loading ? "SYNCING" : "Disconnected"} />
-        <View style={styles.titleRow}><AppIcon name="devices" color={COLORS.gold} size={22} /><Text style={styles.title}>System status</Text></View>
+        <AppHeader back liveStatus={state.routerConnected ? "Connected - UNO-NetGuard" : "Syncing"} />
+        <View style={styles.titleRow}>
+          <AppIcon name="devices" color={COLORS.gold} size={22} />
+          <Text style={styles.title}>System status</Text>
+        </View>
         <Text style={styles.subtitle}>Live router-reported device discovery and per-device WAN counters.</Text>
-
-        {state.error ? <ErrorCard title="Status check failed" message={state.error} /> : null}
 
         <View style={styles.hero}>
           <View style={styles.heroGlow} />
           <View style={styles.heroTop}>
-            <View>
+            <View style={styles.heroCopy}>
               <Text style={styles.eyebrow}>UNO-NETGUARD ROUTER</Text>
               <Text style={styles.heroTitle}>
                 {state.loading
                   ? "Checking…"
-                  : state.error
-                    ? "Status unavailable"
+                  : state.syncing
+                    ? "Syncing telemetry…"
                     : state.devices.length > 0
                       ? "Devices detected"
-                      : "No devices detected"}
+                      : "Waiting for devices"}
               </Text>
               <Text style={styles.heroCaption}>Device counts and WAN totals come from Uno-NetGuard telemetry.</Text>
             </View>
@@ -149,7 +143,7 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
                 name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
               />
             ))
-            : <Text style={styles.noDevices}>{state.loading ? "Loading live device list…" : state.error ? "Device discovery unavailable." : "No real devices reported."}</Text>}
+            : <Text style={styles.noDevices}>{state.loading ? "Loading live device list…" : "Waiting for Uno-NetGuard device discovery."}</Text>}
         </View>
 
         <View style={styles.sectionHeader}>
@@ -162,14 +156,14 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
         <View style={styles.statusCard}>
           <View style={styles.statusRow}>
             <Text style={styles.rowTitle}>Router device total</Text>
-            <Text style={styles.rowValue}>{state.totalBytes === null ? state.loading ? "Checking…" : "No data" : formatBytes(state.totalBytes)}</Text>
+            <Text style={styles.rowValue}>{state.totalBytes === null ? state.loading ? "Checking…" : "Waiting" : formatBytes(state.totalBytes)}</Text>
           </View>
           <View style={[styles.statusRow, styles.rowDivider]}>
             <Text style={styles.rowTitle}>Network</Text>
             <View style={styles.connectionValue}>
-              <View style={[styles.rowDot, state.routerConnected ? styles.rowDotGood : styles.rowDotBad]} />
-              <Text style={[styles.rowValue, state.routerConnected ? styles.rowValueGood : styles.rowValueBad]}>
-                {state.routerConnected ? "Connected - UNO-NetGuard" : "Disconnected"}
+              <View style={[styles.rowDot, state.routerConnected ? styles.rowDotGood : styles.rowDotPending]} />
+              <Text style={[styles.rowValue, state.routerConnected ? styles.rowValueGood : styles.rowValuePending]}>
+                {state.routerConnected ? "Connected - UNO-NetGuard" : "Waiting for Uno"}
               </Text>
             </View>
           </View>
@@ -190,33 +184,34 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", padding: 16, paddingTop: 16, paddingBottom: 36 },
   content: { width: "100%", maxWidth: 820 },
-  title: { marginTop: 0, color: palette.white, fontSize: 23, fontWeight: "800" },
-  subtitle: { marginTop: 14, marginBottom: 18, color: palette.secondary, fontSize: 12 },
+  title: { marginTop: 0, color: palette.white, fontSize: 22, fontWeight: "800" },
+  subtitle: { marginTop: 4, marginBottom: 16, color: palette.secondary, fontSize: 12 },
   hero: { overflow: "hidden", padding: 18, borderRadius: 16, backgroundColor: COLORS.darkBlue, borderWidth: 1, borderColor: "rgba(26,86,219,0.4)" },
   heroGlow: { position: "absolute", top: -90, right: -40, width: 190, height: 190, borderRadius: 95, backgroundColor: "rgba(34,211,238,0.07)" },
   heroTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-  eyebrow: { color: COLORS.secondary, fontSize: 12, fontWeight: "800", letterSpacing: 1.2 },
-  heroTitle: { marginTop: 9, color: palette.white, fontSize: 22, fontWeight: "800" },
-  heroCaption: { marginTop: 5, color: palette.secondary, fontSize: 12 },
-  heroDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: "#EF4444" },
+  heroCopy: { flex: 1 },
+  eyebrow: { color: COLORS.secondary, fontSize: 11, fontWeight: "800", letterSpacing: 1.2 },
+  heroTitle: { marginTop: 6, color: palette.white, fontSize: 21, fontWeight: "800" },
+  heroCaption: { marginTop: 4, color: palette.secondary, fontSize: 12 },
+  heroDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: COLORS.gold },
   heroDotOnline: { backgroundColor: COLORS.green },
-  heroRule: { height: 1, marginTop: 17, backgroundColor: "rgba(255,255,255,0.1)" },
-  guardLine: { marginTop: 12, color: "#DBEAFE", fontSize: 12, fontWeight: "600" },
-  sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 23, marginBottom: 11 },
+  heroRule: { height: 1, marginTop: 15, backgroundColor: "rgba(255,255,255,0.1)" },
+  guardLine: { marginTop: 11, color: "#DBEAFE", fontSize: 12, fontWeight: "600" },
+  sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 22, marginBottom: 10 },
   sectionTitle: { color: palette.white, fontSize: 15, fontWeight: "700" },
   sectionCaption: { marginTop: 4, color: palette.muted, fontSize: 12 },
-  statusCard: { padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  statusCard: { paddingHorizontal: 16, paddingVertical: 4, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   deviceList: { gap: 10, padding: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   noDevices: { padding: 14, color: palette.muted, fontSize: 13 },
-  statusRow: { minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  statusRow: { minHeight: 50, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   rowDivider: { borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.07)" },
-  rowDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: "#F59E0B" },
+  rowDot: { width: 7, height: 7, borderRadius: 4 },
   rowDotGood: { backgroundColor: COLORS.green },
-  rowDotBad: { backgroundColor: "#EF4444" },
+  rowDotPending: { backgroundColor: COLORS.gold },
   rowTitle: { color: "#E2E8F0", fontSize: 14, fontWeight: "600" },
-  rowValue: { color: palette.secondary, fontSize: 14, fontWeight: "700" },
+  rowValue: { color: palette.secondary, fontSize: 13, fontWeight: "700" },
   rowValueGood: { color: COLORS.green },
-  rowValueBad: { color: "#FCA5A5" },
+  rowValuePending: { color: COLORS.gold },
   connectionValue: { flexDirection: "row", alignItems: "center", gap: 8 },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: 9, marginBottom: 6 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 9 },
 });

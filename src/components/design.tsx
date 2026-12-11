@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import { Animated, Image, LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Link } from "expo-router";
+import { useRouter } from "expo-router";
 import { MaterialIcons } from "@expo/vector-icons";
 
 export const COLORS = {
@@ -30,6 +30,14 @@ export function AppIcon({
   color?: string;
 }) {
   return <MaterialIcons name={name} size={size} color={color} />;
+}
+
+export function ActionChevron({ color = "#FFFFFF", bg = "rgba(255,255,255,0.14)" }: { color?: string; bg?: string }) {
+  return (
+    <View style={[styles.chevronPill, { backgroundColor: bg }]}>
+      <MaterialIcons name="chevron-right" size={18} color={color} />
+    </View>
+  );
 }
 
 export function LoadingSkeleton({ lines = 3 }: { lines?: number }) {
@@ -66,26 +74,36 @@ export function AppHeader({
   back?: boolean;
   liveStatus?: string;
 }) {
-  const statusColor = liveStatus === "OFFLINE" || liveStatus === "Disconnected"
-    ? COLORS.red
-    : liveStatus === "IDLE" || liveStatus === "PAUSED"
-      ? COLORS.orange
-      : liveStatus.startsWith("Connected") ? COLORS.green : COLORS.gold;
+  const router = useRouter();
+  const statusColor = liveStatus === "OFFLINE" || liveStatus === "Disconnected" || liveStatus === "Offline"
+    ? COLORS.orange
+    : liveStatus === "IDLE" || liveStatus === "PAUSED" || liveStatus === "Waiting for Uno"
+      ? COLORS.gold
+      : liveStatus.startsWith("Connected") || liveStatus === "LIVE"
+        ? COLORS.green
+        : COLORS.gold;
+
   return (
     <View style={styles.headerWrap}>
       <View style={styles.header}>
         {back ? (
-          <Link href="/" asChild>
-            <Pressable style={styles.backButton} accessibilityRole="button" accessibilityLabel="Back to devices">
-              <AppIcon name="arrow-back" size={21} color={COLORS.white} />
-            </Pressable>
-          </Link>
+          <Pressable
+            onPress={() => {
+              if (router.canGoBack()) router.back();
+              else router.replace("/");
+            }}
+            style={({ pressed }) => [styles.backButton, pressed && styles.backButtonPressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <AppIcon name="arrow-back" size={20} color={COLORS.white} />
+          </Pressable>
         ) : null}
         <Image source={require("../../assets/images/logo.png")} style={styles.logo} resizeMode="contain" />
         <Text style={styles.brand}>NetGuard</Text>
-        <View style={styles.status}>
+        <View style={[styles.statusPill, { borderColor: `${statusColor}40`, backgroundColor: `${statusColor}14` }]}>
           <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
-          <Text style={[styles.statusText, { color: statusColor }]}>{liveStatus}</Text>
+          <Text style={[styles.statusText, { color: statusColor }]} numberOfLines={1}>{liveStatus}</Text>
         </View>
       </View>
       <View style={styles.divider} />
@@ -177,44 +195,42 @@ export function NetworkLineGraph({
   );
 }
 
-export function ErrorCard({
-  title,
-  message,
-  onRetry,
-}: {
-  title: string;
-  message: string;
-  onRetry?: () => void;
-}) {
-  const safeMessage = message.replace(/https?:\/\/(?:[a-z0-9-]+\.)*trycloudflare\.com[^\s]*/gi, "[URL hidden]");
-  return (
-    <View style={styles.errorCard}>
-      <View style={styles.errorMessage}>
-        <AppIcon name="error" size={22} color={COLORS.red} />
-        <View style={styles.errorCopy}>
-          <Text style={styles.errorTitle}>{title}</Text>
-          <Text style={styles.errorText}>{safeMessage}</Text>
-        </View>
-      </View>
-      {onRetry ? (
-        <Pressable onPress={onRetry} style={({ pressed }) => [styles.retryButton, pressed && styles.retryPressed]}>
-          <Text style={styles.retryText}>Try Again</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  headerWrap: { paddingTop: 8, marginBottom: 18 },
-  header: { minHeight: 40, flexDirection: "row", alignItems: "center", gap: 9 },
-  backButton: { width: 36, height: 36, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: COLORS.card },
-  logo: { width: 32, height: 32 },
-  brand: { flex: 1, color: COLORS.white, fontSize: 20, fontWeight: "800" },
-  status: { flexDirection: "row", alignItems: "center", gap: 6 },
-  statusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: COLORS.gold },
-  statusText: { color: COLORS.gold, fontSize: 12, fontWeight: "700" },
-  divider: { height: 1, marginTop: 12, backgroundColor: COLORS.gold },
+  headerWrap: { paddingTop: 6, marginBottom: 16 },
+  header: { minHeight: 42, flexDirection: "row", alignItems: "center", gap: 10 },
+  backButton: {
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 11,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  backButtonPressed: { opacity: 0.78 },
+  logo: { width: 30, height: 30 },
+  brand: { flex: 1, color: COLORS.white, fontSize: 20, fontWeight: "800", letterSpacing: -0.3 },
+  statusPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    borderWidth: 1,
+    maxWidth: "56%",
+  },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
+  statusText: { fontSize: 11, fontWeight: "700" },
+  divider: { height: 1, marginTop: 12, backgroundColor: "rgba(245,179,1,0.45)" },
+  chevronPill: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   graphContainer: { flexDirection: "row", alignItems: "stretch", minHeight: 170 },
   axisLabels: { width: 40, height: 132, justifyContent: "space-between", paddingVertical: 2 },
   axisText: { color: COLORS.secondary, fontSize: 12, textAlign: "right", paddingRight: 7 },
@@ -223,15 +239,7 @@ const styles = StyleSheet.create({
   graphSegment: { position: "absolute", height: 2 },
   graphPoint: { position: "absolute", width: 8, height: 8, borderRadius: 4 },
   graphLabels: { position: "absolute", left: 40, right: 0, bottom: 0, flexDirection: "row", justifyContent: "space-between", gap: 4 },
-  graphLabel: { flex: 1, color: COLORS.secondary, fontSize: 12, textAlign: "center" },
-  errorCard: { padding: 16, marginBottom: 14, borderRadius: 16, backgroundColor: "#2A111E", borderWidth: 1, borderColor: "rgba(239,68,68,0.5)" },
-  errorMessage: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  errorCopy: { flex: 1 },
-  errorTitle: { color: COLORS.red, fontSize: 14, fontWeight: "700" },
-  errorText: { marginTop: 4, color: COLORS.secondary, fontSize: 12, lineHeight: 18 },
-  retryButton: { minHeight: 42, alignItems: "center", justifyContent: "center", marginTop: 12, borderRadius: 12, backgroundColor: COLORS.blue },
-  retryPressed: { opacity: 0.8 },
-  retryText: { color: COLORS.white, fontSize: 13, fontWeight: "700" },
+  graphLabel: { flex: 1, color: COLORS.secondary, fontSize: 11, textAlign: "center" },
   skeleton: { width: "100%", gap: 10, paddingVertical: 6 },
   skeletonLine: { height: 14, borderRadius: 7, backgroundColor: "rgba(148,163,184,0.22)" },
 });

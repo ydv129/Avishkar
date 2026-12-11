@@ -42,7 +42,7 @@ export default async function handler(req, res) {
     const [deviceRows, alertRows] = await Promise.all([
       sql`
         SELECT
-          mac, name, ip_address, reachable, first_seen, last_seen,
+          mac, name, ip_address, reachable, first_seen, last_seen, updated_at,
           bytes, received_bytes, transmitted_bytes,
           daily_bytes
         FROM devices
@@ -64,6 +64,7 @@ export default async function handler(req, res) {
       reachable: typeof device.reachable === "boolean" ? device.reachable : null,
       first_seen: asIsoString(device.first_seen),
       last_seen: asIsoString(device.last_seen),
+      updated_at: asIsoString(device.updated_at),
       bytes: safeNumber(device.daily_bytes, "daily bytes"),
       bytes_total: safeNumber(device.bytes, "total bytes"),
       daily_bytes: safeNumber(device.daily_bytes, "daily bytes"),

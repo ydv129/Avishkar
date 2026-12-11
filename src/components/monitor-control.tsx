@@ -38,7 +38,7 @@ const requestControlApi = async (
   body?: unknown,
 ): Promise<unknown> => {
   const { base, controlKey } = apiConfig();
-  if (!base || !controlKey) throw new Error("Mobile API configuration is missing");
+  if (!base || !controlKey) throw new Error("Monitor control unavailable");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
@@ -67,7 +67,7 @@ const requestControlApi = async (
 const parseControlResponse = (value: unknown): ControlResponse => {
   const record = asRecord(value);
   if (record?.status !== "START" && record?.status !== "STOPPED") {
-    throw new Error("Control API returned an invalid status");
+    throw new Error("Invalid control state");
   }
   const observedStatus = record.observedStatus === "START" || record.observedStatus === "STOPPED"
     ? record.observedStatus
@@ -80,18 +80,10 @@ const parseControlResponse = (value: unknown): ControlResponse => {
   };
 };
 
-const controlErrorText = (error: unknown): string => {
-  if (error instanceof ControlError) {
-    if (error.status === 401) return "The API key is incorrect. Check your app configuration.";
-    return error.message || `Control API error (${error.status})`;
-  }
-  return "Vercel is unreachable. Please try again.";
-};
-
 export function MonitorControl() {
   const [phase, setPhase] = useState<ControlPhase>("CHECKING");
   const phaseRef = useRef(phase);
-  const [error, setError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [cycleStartedAt, setCycleStartedAt] = useState<number | null>(null);
   const [stopElapsedSeconds, setStopElapsedSeconds] = useState(0);
 
@@ -122,7 +114,7 @@ export function MonitorControl() {
         const control = parseControlResponse(await requestControlApi("/api/control", "GET"));
         if (!active) return;
         const currentPhase = phaseRef.current;
-        setError(null);
+        setSyncNotice(null);
 
         if (currentPhase === "CHECKING") {
           if (control.status === "START") {
@@ -150,9 +142,9 @@ export function MonitorControl() {
           setPhase("RUNNING");
         }
       } catch (caught) {
-        if (active) {
-          if (phaseRef.current === "STOPPING" || phaseRef.current === "WAITING") setError(null);
-          else setError(controlErrorText(caught));
+        console.warn("Monitor control sync deferred:", caught);
+        if (active && phaseRef.current === "CHECKING") {
+          setSyncNotice("Syncing with monitor service…");
         }
       } finally {
         busy = false;
@@ -168,7 +160,7 @@ export function MonitorControl() {
   }, [cycleStartedAt, shouldPoll]);
 
   const changeStatus = async (status: RequestedStatus): Promise<void> => {
-    setError(null);
+    setSyncNotice(null);
     try {
       parseControlResponse(
         await requestControlApi("/api/control", "POST", { status }),
@@ -181,7 +173,8 @@ export function MonitorControl() {
         setPhase("STARTING");
       }
     } catch (caught) {
-      setError(controlErrorText(caught));
+      console.warn("Monitor control update deferred:", caught);
+      setSyncNotice("Unable to apply right now. Retrying automatically…");
     }
   };
 
@@ -191,25 +184,25 @@ export function MonitorControl() {
     : phase === "STOPPED"
       ? "START MONITORING"
       : phase === "STOPPING"
-        ? `Stopping... ${Math.max(0, 30 - stopElapsedSeconds)}s left`
+        ? `Stopping… ${Math.max(0, 30 - stopElapsedSeconds)}s left`
         : phase === "WAITING"
-          ? "Waiting for Uno..."
+          ? "Waiting for Uno…"
           : phase === "STARTING"
-            ? "Starting monitor..."
-            : "Checking monitor status...";
+            ? "Starting monitor…"
+            : "Checking monitor status…";
   const subText = phase === "RUNNING"
-    ? "Monitoring is running. SSH access is unavailable."
+    ? "Packet monitor mode is active. Switch off to allow SSH."
     : phase === "STOPPED"
-      ? "Monitoring is stopped. SSH access is available."
+      ? "Shared mode is active. Uno switches to monitor mode within ~10s of starting."
       : phase === "STOPPING"
-        ? "Uno will check in the next 3 min window. Keep hotspot ON."
+        ? "Uno will switch to shared mode on its next poll. Keep hotspot ON."
         : phase === "WAITING"
           ? stopElapsedSeconds >= 90
-            ? "Uno is in monitor mode, it will stop in the next 3 min window."
-            : "Stopping... Uno checks every 3 min, please wait. Keep hotspot ON."
+            ? "Finishing current monitor window before switching to shared mode."
+            : "Waiting for Uno confirmation. Keep hotspot ON."
           : phase === "STARTING"
-            ? "Waiting for monitor control"
-            : "Checking Vercel control status";
+            ? "Activating packet monitor mode on Uno…"
+            : syncNotice ?? "Checking current monitor state";
 
   return (
     <View style={styles.monitorControlCard}>
@@ -231,33 +224,31 @@ export function MonitorControl() {
       <Text style={styles.monitorControlSubText}>{subText}</Text>
       {phase === "STOPPED" ? (
         <View style={styles.monitorControlSafe}>
-          <Text style={styles.monitorControlSafeText}>Monitoring stopped. You can connect over SSH.</Text>
+          <Text style={styles.monitorControlSafeText}>Shared mode active. SSH access is available.</Text>
         </View>
       ) : null}
-      {error ? <Text style={styles.monitorControlError}>{error}</Text> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   monitorControlCard: {
-    gap: 8, padding: 14, marginTop: 16, marginBottom: 8, borderRadius: 16,
+    gap: 10, padding: 14, marginTop: 12, marginBottom: 8, borderRadius: 16,
     backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border,
   },
   monitorControlButton: {
-    minHeight: 50, alignItems: "center", justifyContent: "center", paddingHorizontal: 14,
+    minHeight: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 14,
     borderRadius: 12, backgroundColor: COLORS.blue,
   },
   monitorControlRunning: { backgroundColor: COLORS.red },
   monitorControlStopped: { backgroundColor: COLORS.green },
-  monitorControlDisabled: { backgroundColor: "#64748B" },
-  monitorControlButtonText: { color: COLORS.white, fontSize: 14, fontWeight: "800", textAlign: "center" },
-  monitorControlSubText: { color: COLORS.secondary, fontSize: 12, textAlign: "center" },
+  monitorControlDisabled: { backgroundColor: "#475569" },
+  monitorControlButtonText: { color: COLORS.white, fontSize: 14, fontWeight: "800", textAlign: "center", letterSpacing: 0.4 },
+  monitorControlSubText: { color: COLORS.secondary, fontSize: 12, textAlign: "center", lineHeight: 17 },
   monitorControlSafe: {
-    padding: 11, borderRadius: 10, backgroundColor: "rgba(16,185,129,0.12)",
-    borderWidth: 1, borderColor: "rgba(16,185,129,0.32)",
+    padding: 10, borderRadius: 10, backgroundColor: "rgba(34,197,94,0.12)",
+    borderWidth: 1, borderColor: "rgba(34,197,94,0.3)",
   },
-  monitorControlSafeText: { color: COLORS.green, fontSize: 13, fontWeight: "800", textAlign: "center" },
-  monitorControlError: { color: COLORS.red, fontSize: 12, fontWeight: "700", textAlign: "center" },
-  actionPressed: { backgroundColor: "#17264A", borderColor: "rgba(26,86,219,0.5)" },
+  monitorControlSafeText: { color: COLORS.green, fontSize: 12, fontWeight: "700", textAlign: "center" },
+  actionPressed: { opacity: 0.85 },
 });

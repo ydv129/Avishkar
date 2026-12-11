@@ -154,6 +154,7 @@ Returns per-device cumulative and daily traffic counters, Neon alerts, and combi
         "reachable": true,
         "first_seen": "...",
         "last_seen": "...",
+        "updated_at": "...",
         "bytes": 123456,
         "bytes_total": 9876543,
         "daily_bytes": 123456,

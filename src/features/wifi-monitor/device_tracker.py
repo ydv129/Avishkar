@@ -18,7 +18,8 @@ NO_DEVICE_MESSAGE = "No real device - Run on Uno Q / real WiFi"
 ARP_TABLE = Path("/proc/net/arp")
 ROUTE_TABLE = Path("/proc/net/route")
 SYS_CLASS_NET = Path("/sys/class/net")
-PING_WORKERS = 16
+PING_WORKERS = 32
+MAX_ACTIVE_SCAN_PREFIX = 22
 
 @dataclass(frozen=True)
 class Device:
@@ -172,9 +173,14 @@ def discover_devices(
     ping_available = which("ping") is not None
 
     if ping_available:
+        scan_network = (
+            selected_network
+            if selected_network.prefixlen >= MAX_ACTIVE_SCAN_PREFIX
+            else ipaddress.ip_network(f"{local_address}/24", strict=False)
+        )
         targets = tuple(
             str(address)
-            for address in selected_network.hosts()
+            for address in scan_network.hosts()
             if str(address) != local_ip
         )
         try:
@@ -192,6 +198,8 @@ def discover_devices(
 
     neighbor_entries = _read_neighbor_table()
     for ip_address, mac_address, neighbor_interface in neighbor_entries:
+        if mac_address == "00:00:00:00:00:00":
+            continue
         if ipaddress.ip_address(ip_address) in selected_network:
             found.setdefault(ip_address, Device(ip_address, mac_address, neighbor_interface, True))
 

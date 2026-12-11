@@ -8,18 +8,19 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
-  mergeDeviceLists,
-  parseDevices,
+  mergeLiveDeviceLists,
+  type DeviceInfo,
 } from "./index";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph } from "../src/components/design";
+import { AppHeader, AppIcon, COLORS, LoadingSkeleton, NetworkLineGraph } from "../src/components/design";
 import { normalizeDeviceNameKey, readDeviceNames } from "../src/components/preferences";
+import { recordAndEnrichTelemetry } from "../src/components/telemetryHistory";
 import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; intervalSeconds: number }) {
-  const [devices, setDevices] = useState<ReturnType<typeof parseDevices>>([]);
+  const [devices, setDevices] = useState<ReadonlyArray<DeviceInfo>>([]);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [source, setSource] = useState<string | null>(null);
 
@@ -38,29 +39,34 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
     const load = async (): Promise<void> => {
       const { base, key } = apiConfig();
       if (!base || !key) {
-        setError("Mobile API configuration is missing");
+        setSyncing(true);
         setLoading(false);
         return;
       }
-      setError(null);
+      setSyncing(false);
       try {
         const [devicePayload, usagePayload] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
         ]);
-        if (!controller.signal.aborted) {
-          setDevices(mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload)));
-          const value = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
-            ? (usagePayload as Record<string, unknown>).source
-            : null;
-          setSource(typeof value === "string" ? value : null);
-          const now = Date.now();
-          setLastUpdated(now);
-          setLoading(false);
-        }
+        if (controller.signal.aborted) return;
+        const now = Date.now();
+        const merged = await recordAndEnrichTelemetry(
+          mergeLiveDeviceLists(devicePayload, usagePayload),
+          now,
+        );
+        if (controller.signal.aborted) return;
+        setDevices(merged);
+        const value = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
+          ? (usagePayload as Record<string, unknown>).source
+          : null;
+        setSource(typeof value === "string" ? value : null);
+        setLastUpdated(now);
+        setLoading(false);
       } catch (caught) {
+        console.warn("Graph telemetry sync deferred:", caught);
         if (!controller.signal.aborted) {
-          setError(caught instanceof Error ? caught.message : "Unable to load bandwidth");
+          setSyncing(true);
           setLoading(false);
         }
       }
@@ -93,39 +99,42 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
     ? devices.reduce((sum, device) => sum + (device.bytesTotal ?? 0), 0)
     : null;
   const currentLiveSpeed = devices.reduce((sum, device) => sum + (device.liveKbps ?? 0), 0) / 8;
+
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
       <StatusBar barStyle="light-content" />
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={error ? "Disconnected" : source === "uno-wifi" ? "Connected - UNO-NetGuard" : lastUpdated ? "Connected - Main Network" : "SYNCING"} />
-        <Text style={styles.title}>Usage graph</Text>
-        <Text style={styles.subtitle}>Router-reported per-device WAN usage and speed in KB/s.</Text>
-        <Text style={styles.subtitle}>
+        <AppHeader liveStatus={syncing ? "Syncing" : source === "uno-wifi" ? "Connected - UNO-NetGuard" : lastUpdated ? "Connected - Main Network" : "Syncing"} />
+        <View style={styles.titleRow}>
+          <AppIcon name="show-chart" color={COLORS.gold} size={22} />
+          <Text style={styles.title}>Usage graph</Text>
+        </View>
+        <Text style={styles.subtitle}>Measured per-device WAN usage and speed in KB/s.</Text>
+        <Text style={styles.metaCaption}>
           Auto refresh: {intervalSeconds}s · Last updated: {lastUpdated === null ? "Waiting for data" : new Date(lastUpdated).toLocaleTimeString()}
         </Text>
-        {error ? <ErrorCard title="Usage unavailable" message={error} /> : null}
 
         <View style={styles.metricsRow}>
           <View style={styles.metricCard}>
             <View style={styles.metricHeading}><AppIcon name="data-usage" color={COLORS.blue} /><Text style={styles.metricLabel}>DEVICE WAN TOTAL</Text></View>
-            <Text style={styles.metricValue}>{total === null ? "No data" : formatBytes(total)}</Text>
+            <Text style={styles.metricValue}>{total === null ? "Waiting" : formatBytes(total)}</Text>
             <Text style={styles.metricCaption}>Sum of router-reported device counters</Text>
           </View>
           <View style={styles.metricCard}>
             <View style={styles.metricHeading}><AppIcon name="speed" color={COLORS.gold} /><Text style={styles.metricLabel}>LIVE SPEED</Text></View>
             <Text style={[styles.metricValue, currentLiveSpeed === 0 && styles.idleValue]}>
-              {devices.some((device) => device.liveKbps !== null) ? `${currentLiveSpeed.toFixed(1)} KB/s` : "No data"}
+              {devices.some((device) => device.liveKbps !== null) ? `${currentLiveSpeed.toFixed(1)} KB/s` : "Syncing"}
             </Text>
-            <Text style={styles.metricCaption}>Aggregate per-device router rate</Text>
+            <Text style={styles.metricCaption}>Observed rate across snapshots</Text>
           </View>
         </View>
 
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.sectionTitle}>Network speed</Text>
-            <Text style={styles.sectionCaption}>Last 7 samples · Y axis KB/s</Text>
+            <Text style={styles.sectionCaption}>Last 7 snapshots · Y axis KB/s</Text>
           </View>
           <View style={styles.liveTag}><View style={styles.liveDot} /><Text style={styles.liveText}>LIVE</Text></View>
         </View>
@@ -134,20 +143,20 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
           {loading && lastUpdated === null ? (
             <View style={styles.emptyState}>
               <ActivityIndicator color={palette.gold} />
-              <Text style={styles.emptyTitle}>Loading router device samples</Text>
+              <Text style={styles.emptyTitle}>Loading telemetry samples</Text>
               <LoadingSkeleton lines={3} />
             </View>
           ) : devices.length === 0 ? (
             <View style={styles.emptyState}>
               <View style={styles.emptyIcon}><AppIcon name="show-chart" size={23} color={palette.gold} /></View>
-              <Text style={styles.emptyTitle}>No router device data</Text>
-              <Text style={styles.emptyCaption}>Per-device graph data appears after the Uno-NetGuard router reports samples.</Text>
+              <Text style={styles.emptyTitle}>Waiting for monitor data</Text>
+              <Text style={styles.emptyCaption}>Per-device graph points appear automatically once the Uno-NetGuard monitor reports data.</Text>
             </View>
           ) : chartHistory.length === 0 ? (
             <View style={styles.emptyState}>
               <ActivityIndicator color={palette.gold} />
-              <Text style={styles.emptyTitle}>Waiting for router samples</Text>
-              <Text style={styles.emptyCaption}>The monitor records device counters every 30 seconds.</Text>
+              <Text style={styles.emptyTitle}>Collecting speed baseline</Text>
+              <Text style={styles.emptyCaption}>Graph points appear as monitor snapshots arrive.</Text>
             </View>
           ) : (
             <>
@@ -159,15 +168,15 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
                 secondaryColor={COLORS.gold}
               />
               <View style={styles.chartLegend}>
-                <View style={[styles.legendDot, styles.totalDot]} /><Text style={styles.chartLegendText}>Total speed</Text>
-                <View style={[styles.legendDot, styles.liveDot]} /><Text style={styles.chartLegendText}>Live</Text>
+                <View style={[styles.legendDot, styles.totalDot]} /><Text style={styles.chartLegendText}>Interval speed</Text>
+                <View style={[styles.legendDot, styles.liveDot]} /><Text style={styles.chartLegendText}>Device rate</Text>
               </View>
             </>
           )}
         </View>
 
         <View style={styles.devicePanel}>
-          <Text style={styles.devicePanelTitle}>Discovered devices</Text>
+          <Text style={styles.devicePanelTitle}>Discovered devices ({devices.length})</Text>
           {devices.length > 0
             ? devices.map((device, index) => (
               <DeviceRow
@@ -177,13 +186,13 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
                 name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
               />
             ))
-            : <Text style={styles.devicePanelEmpty}>No real devices reported yet.</Text>}
+            : <Text style={styles.devicePanelEmpty}>Waiting for discovered devices.</Text>}
         </View>
 
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.sectionTitle}>Recent network samples</Text>
-            <Text style={styles.sectionCaption}>Last 20 aggregated router samples</Text>
+            <Text style={styles.sectionCaption}>Last 20 observed telemetry snapshots</Text>
           </View>
           <AppIcon name="history" size={20} color={COLORS.gold} />
         </View>
@@ -192,9 +201,9 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
             <View key={entry.at} style={styles.historyRow}>
               <Text style={styles.historyTime}>{new Date(entry.at).toLocaleTimeString()}</Text>
               <Text style={styles.historyValue}>Cumulative WAN {formatBytes(entry.bytesTotal)}</Text>
-              <Text style={styles.historyValue}>Total {entry.totalSpeedKBps.toFixed(1)} KB/s · Live {entry.liveSpeedKBps.toFixed(1)} KB/s</Text>
+              <Text style={styles.historyValue}>Interval {entry.totalSpeedKBps.toFixed(1)} KB/s · Rate {entry.liveSpeedKBps.toFixed(1)} KB/s</Text>
             </View>
-          )) : <Text style={styles.historyEmpty}>No router samples recorded yet.</Text>}
+          )) : <Text style={styles.historyEmpty}>No samples recorded yet.</Text>}
         </View>
 
         </View>
@@ -213,36 +222,38 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.background },
   page: { alignItems: "center", padding: 16, paddingTop: 16, paddingBottom: 36 },
   content: { width: "100%", maxWidth: 820 },
-  title: { marginTop: 0, marginBottom: 8, color: palette.white, fontSize: 23, fontWeight: "800", letterSpacing: -0.5 },
-  subtitle: { marginTop: 14, marginBottom: 19, color: palette.secondary, fontSize: 12 },
-  devicePanel: { gap: 10, padding: 16, marginBottom: 14, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
-  devicePanelTitle: { marginBottom: 10, color: "#E2E8F0", fontSize: 14, fontWeight: "700" },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 9 },
+  title: { color: palette.white, fontSize: 22, fontWeight: "800", letterSpacing: -0.4 },
+  subtitle: { marginTop: 4, color: palette.secondary, fontSize: 12 },
+  metaCaption: { marginTop: 6, marginBottom: 16, color: palette.secondary, fontSize: 12 },
+  devicePanel: { gap: 10, padding: 16, marginTop: 14, marginBottom: 14, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  devicePanelTitle: { marginBottom: 4, color: "#E2E8F0", fontSize: 14, fontWeight: "700" },
   devicePanelEmpty: { paddingVertical: 12, color: palette.muted, fontSize: 12 },
   legendDot: { width: 8, height: 8, borderRadius: 4 },
   totalDot: { backgroundColor: COLORS.blue },
-  sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 24, marginBottom: 11 },
+  sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 22, marginBottom: 11 },
   sectionTitle: { color: palette.white, fontSize: 15, fontWeight: "700" },
   sectionCaption: { marginTop: 4, color: palette.muted, fontSize: 12 },
-  liveTag: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 99, backgroundColor: "rgba(16,185,129,0.09)" },
+  liveTag: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 99, backgroundColor: "rgba(245,179,1,0.1)" },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: COLORS.gold },
-  liveText: { color: COLORS.gold, fontSize: 12, fontWeight: "800", letterSpacing: 0.7 },
+  liveText: { color: COLORS.gold, fontSize: 11, fontWeight: "800", letterSpacing: 0.7 },
   chartCard: { padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
-  chartLegend: { flexDirection: "row", alignItems: "center", gap: 7, paddingVertical: 14, marginTop: 7, borderTopWidth: 1, borderTopColor: COLORS.border },
+  chartLegend: { flexDirection: "row", alignItems: "center", gap: 7, paddingTop: 12, marginTop: 10, borderTopWidth: 1, borderTopColor: COLORS.border },
   chartLegendText: { marginRight: 9, color: palette.secondary, fontSize: 12 },
-  emptyState: { minHeight: 230, alignItems: "center", justifyContent: "center", gap: 11 },
+  emptyState: { minHeight: 210, alignItems: "center", justifyContent: "center", gap: 11 },
   emptyIcon: { width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 15, backgroundColor: "rgba(26,86,219,0.16)" },
-  emptyTitle: { color: "#E2E8F0", fontSize: 12, fontWeight: "700" },
-  emptyCaption: { maxWidth: 260, color: palette.muted, fontSize: 12, textAlign: "center", lineHeight: 18 },
-  metricsRow: { flexDirection: "row", gap: 12, marginBottom: 18 },
-  metricCard: { flex: 1, minWidth: 0, gap: 8, padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  emptyTitle: { color: "#E2E8F0", fontSize: 13, fontWeight: "700" },
+  emptyCaption: { maxWidth: 280, color: palette.muted, fontSize: 12, textAlign: "center", lineHeight: 18 },
+  metricsRow: { flexDirection: "row", gap: 12, marginBottom: 8 },
+  metricCard: { flex: 1, minWidth: 0, gap: 6, padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   metricHeading: { flexDirection: "row", alignItems: "center", gap: 7 },
-  metricLabel: { color: palette.secondary, fontSize: 12, fontWeight: "700" },
+  metricLabel: { color: palette.secondary, fontSize: 11, fontWeight: "700" },
   metricValue: { color: palette.white, fontSize: 18, fontWeight: "800" },
   metricCaption: { color: palette.secondary, fontSize: 12 },
   idleValue: { color: COLORS.orange },
   historyCard: { paddingHorizontal: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   historyRow: { paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: COLORS.border },
-  historyTime: { color: palette.secondary, fontSize: 12 },
-  historyValue: { marginTop: 4, color: palette.white, fontSize: 13 },
+  historyTime: { color: palette.secondary, fontSize: 11 },
+  historyValue: { marginTop: 4, color: palette.white, fontSize: 12 },
   historyEmpty: { paddingVertical: 16, color: palette.secondary, fontSize: 13 },
 });

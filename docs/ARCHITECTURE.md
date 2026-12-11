@@ -60,8 +60,9 @@ flowchart TB
    - Every `5s` (`MONITOR_BATCH_WRITE_INTERVAL_S`), accumulated per-MAC counters (`bytes`, `received_bytes`, `transmitted_bytes`) are drained via `CaptureState.drain_report()` as a `routine_report` and persisted into SQLite (`/data/queue.db`).
    - If any single MAC transmits/receives `>= 10 MiB` (`10 * 1024 * 1024` bytes) within a sliding `5s` window (`BUCKET_S = 5`), capture stops immediately, queues a final `spike_alert` payload containing `{ event_id, event_type, devices, mac, bytes }`, and restores managed Wi-Fi (`finally` block).
 2. **Managed / Shared Wi-Fi Window (`MANAGED_WINDOW_S = 60s`)**:
-   - At `t = 15s` (`DISCOVERY_START_S`), `device_tracker.discover_devices()` runs a 16-worker concurrent ping sweep over the local IPv4 route subnet (`/proc/net/route`), reads `ip neigh show` and `/proc/net/arp`, and queues a `device_discovery` payload with `{ mac, ip_address, reachable, bytes: 0 }`.
-   - At `t = 35s` (`UPLOAD_CONTROL_START_S`), `sync.flush_pending()` drains `pending_payloads` in FIFO order via HTTPS `POST /api/wifi-stats`. Failed uploads remain queued in SQLite and are retried on future managed windows.
+   - At `t = 5s` (`DISCOVERY_START_S`), `device_tracker.discover_devices()` runs a 32-worker concurrent ping sweep over the local IPv4 route subnet (`/proc/net/route`), reads `ip neigh show` and `/proc/net/arp`, and queues a `device_discovery` payload with `{ mac, ip_address, reachable, bytes: 0 }`.
+   - At `t = 10s` (`UPLOAD_CONTROL_START_S`), `sync.flush_pending()` drains `pending_payloads` in FIFO order via HTTPS `POST /api/wifi-stats`. Failed uploads remain queued in SQLite and are retried on future managed windows.
+   - When `STOPPED`, Uno stays in managed/shared Wi-Fi mode and polls `/api/control` every `10s` (`STOPPED_CONTROL_POLL_INTERVAL_S`), allowing `START MONITORING` to take effect within ~10 seconds.
 3. **Neon Atomic Ingestion (`src/server/neon.js`)**:
    - `storeWifiStats(payload)` runs a single SQL Common Table Expression (CTE) transaction:
      - Inserts `event_id` into `events` with `ON CONFLICT DO NOTHING` to guarantee idempotency across SQLite retries.

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from "react-native";
-import { Link, Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   apiConfig,
@@ -17,8 +17,9 @@ import {
   type DeviceSample,
   type MonitorStatus,
 } from "../index";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../../src/components/design";
+import { ActionChevron, AppHeader, AppIcon, COLORS, LoadingSkeleton } from "../../src/components/design";
 import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName } from "../../src/components/preferences";
+import { recordAndEnrichTelemetry } from "../../src/components/telemetryHistory";
 import { useAutoRefresh } from "../../src/components/useAutoRefresh";
 
 type DeviceState = {
@@ -31,6 +32,7 @@ type DeviceState = {
 };
 
 function DeviceDetails() {
+  const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const deviceKey = Array.isArray(id) ? id[0] ?? "" : id ?? "";
   const [state, setState] = useState<DeviceState>({
@@ -64,10 +66,7 @@ function DeviceDetails() {
         setState((current) => ({
           ...current,
           loading: false,
-          error: "Mobile API configuration is missing",
-          monitorStatus: "unknown",
-          device: null,
-          history: [],
+          error: "syncing",
         }));
         return;
       }
@@ -78,7 +77,10 @@ function DeviceDetails() {
           fetchMonitorStatus(base, controlKey, controller.signal),
         ]);
         if (controller.signal.aborted) return;
-        const devices = mergeLiveDeviceLists(devicePayload, usagePayload);
+        const devices = await recordAndEnrichTelemetry(
+          mergeLiveDeviceLists(devicePayload, usagePayload),
+        );
+        if (controller.signal.aborted) return;
         const normalizedKey = deviceKey.toLowerCase();
         const device = devices.find((candidate) =>
           candidate.macAddress.toLowerCase() === normalizedKey || candidate.ipAddress === deviceKey
@@ -95,14 +97,12 @@ function DeviceDetails() {
           history: device?.samples ?? [],
         });
       } catch (caught) {
+        console.warn("Device detail sync deferred:", caught);
         if (!controller.signal.aborted) {
           setState((current) => ({
             ...current,
             loading: false,
-            error: caught instanceof Error ? caught.message : "Unable to load device details",
-            monitorStatus: "unknown",
-            device: null,
-            history: [],
+            error: "syncing",
           }));
         }
       }
@@ -143,12 +143,12 @@ function DeviceDetails() {
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={
+        <AppHeader back liveStatus={
           state.error
-            ? "Disconnected"
+            ? "Syncing"
             : state.device && state.source === "uno-wifi"
               ? "Connected - UNO-NetGuard"
-              : state.device ? "Connected - Main Network" : "SYNCING"
+              : state.device ? "Connected - Main Network" : "Syncing"
         } />
         <View style={styles.titleRow}>
           <AppIcon
@@ -160,13 +160,12 @@ function DeviceDetails() {
         </View>
         <Text style={styles.autoRefresh}>Auto refresh: {intervalSeconds}s</Text>
 
-        {state.error ? <ErrorCard title="Device data unavailable" message={state.error} /> : null}
         {state.loading && !state.device ? (
           <View style={styles.stateCard}><Text style={styles.stateText}>Loading live device data…</Text><LoadingSkeleton lines={3} /></View>
         ) : !state.device ? (
           <View style={styles.stateCard}>
-            <Text style={styles.stateTitle}>Device not currently discovered</Text>
-            <Text style={styles.stateText}>Details are shown only for devices present in the live `/api/devices` response.</Text>
+            <Text style={styles.stateTitle}>Waiting for device telemetry</Text>
+            <Text style={styles.stateText}>Details appear here once this device is reported by the monitor.</Text>
           </View>
         ) : (
           <>
@@ -200,6 +199,8 @@ function DeviceDetails() {
                   </Text>
                 )}
               </View>
+              <InfoRow label="Downloaded" value={formatBytes(state.device.receivedBytes)} />
+              <InfoRow label="Uploaded" value={formatBytes(state.device.transmittedBytes)} />
               <InfoRow label="First seen" value={state.device.firstSeen ? new Date(state.device.firstSeen).toLocaleString() : "Not reported"} />
               <InfoRow label="Last seen" value={state.device.lastSeen ? new Date(state.device.lastSeen).toLocaleString() : "Not reported"} />
             </View>
@@ -208,7 +209,16 @@ function DeviceDetails() {
               <View style={styles.metricHeading}><AppIcon name="data-usage" color={COLORS.blue} /><Text style={styles.metricLabel}>THIS DEVICE · WAN TOTAL</Text></View>
               {state.monitorStatus === "stopped" ? (
                 <>
-                  <Text style={styles.monitorPaused}>Live data paused, press START to resume.</Text>
+                  {state.device.bytesTotal !== null && state.device.bytesTotal > 0 ? (
+                    <>
+                      <Text style={styles.total}>{formatBytes(state.device.bytesTotal)}</Text>
+                      <Text style={styles.metricCaption}>
+                        Today: {state.device.dailyBytes === null ? "Unavailable" : formatBytes(state.device.dailyBytes)} · Shared mode active
+                      </Text>
+                    </>
+                  ) : (
+                    <Text style={styles.monitorPaused}>Shared mode active · Live packet capture paused.</Text>
+                  )}
                   <View style={styles.metricHeading}>
                     <AppIcon name="speed" color={COLORS.gold} />
                     <Text style={styles.metricLabel}>LIVE SPEED</Text>
@@ -318,12 +328,14 @@ function DeviceDetails() {
                 {nameMessage ? <Text style={styles.nameMessage}>{nameMessage}</Text> : null}
               </View>
             ) : null}
-            <Link href={{ pathname: "/reports", params: { deviceId: state.device.macAddress || state.device.ipAddress } }} asChild>
-              <Pressable style={({ pressed }) => [styles.reportButton, pressed && styles.pressed]}>
-                <Text style={styles.reportButtonText}>View Individual Reports</Text>
-                <AppIcon name="arrow-forward" color={COLORS.white} size={18} />
-              </Pressable>
-            </Link>
+            <Pressable
+              onPress={() => router.push({ pathname: "/reports", params: { deviceId: state.device?.macAddress || state.device?.ipAddress } })}
+              style={({ pressed }) => [styles.reportButton, pressed && styles.pressed]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.reportButtonText}>View Individual Reports</Text>
+              <ActionChevron />
+            </Pressable>
           </>
         )}
 

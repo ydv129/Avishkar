@@ -29,7 +29,7 @@ const checkNetworkAccess = async (): Promise<PermissionCheckResult> => {
   }
   const { base, key } = apiConfig();
   if (!base || !key) {
-    return { granted: false, canAskAgain: true, detail: "API configuration missing" };
+    return { granted: false, canAskAgain: true, detail: "Waiting for connection setup" };
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5_000);
@@ -39,10 +39,10 @@ const checkNetworkAccess = async (): Promise<PermissionCheckResult> => {
       signal: controller.signal,
     });
     return response.ok
-      ? { granted: true, canAskAgain: true, detail: "Connected to NetGuard API" }
-      : { granted: false, canAskAgain: true, detail: `API returned HTTP ${response.status}` };
+      ? { granted: true, canAskAgain: true, detail: "Connected to NetGuard service" }
+      : { granted: false, canAskAgain: true, detail: "Waiting for network service" };
   } catch {
-    return { granted: false, canAskAgain: true, detail: "NetGuard API unreachable" };
+    return { granted: false, canAskAgain: true, detail: "Waiting for network connection" };
   } finally {
     clearTimeout(timeout);
   }

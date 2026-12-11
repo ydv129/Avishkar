@@ -20,10 +20,11 @@ COOLDOWN_S = 60
 MONITOR_WINDOW_S = 120
 MANAGED_WINDOW_S = 60
 CONTROL_POLL_INTERVAL_S = MONITOR_WINDOW_S + MANAGED_WINDOW_S
+STOPPED_CONTROL_POLL_INTERVAL_S = 10
 RETRY_INTERVAL_S = 5
 MONITOR_BATCH_WRITE_INTERVAL_S = 5
-DISCOVERY_START_S = 15
-UPLOAD_CONTROL_START_S = 35
+DISCOVERY_START_S = 5
+UPLOAD_CONTROL_START_S = 10
 WIFI_CONNECT_ATTEMPTS = 3
 WIFI_CONNECT_RETRY_DELAY_S = 5
 WIFI_IFACE = os.environ.get("WIFI_IFACE", "wlan0")
@@ -345,7 +346,8 @@ def _managed_window(
     deadline = started + duration
     discovery_at = min(started + DISCOVERY_START_S, deadline)
     upload_at = min(started + UPLOAD_CONTROL_START_S, deadline)
-    next_control_check = started + CONTROL_POLL_INTERVAL_S
+    poll_interval = STOPPED_CONTROL_POLL_INTERVAL_S if wait_for_start else CONTROL_POLL_INTERVAL_S
+    next_control_check = started + poll_interval
     discovered = False
     uploaded = False
     delivered = False
@@ -365,7 +367,7 @@ def _managed_window(
             _handle_control_status(status, observed_status)
             if wait_for_start and status == "START":
                 return delivered
-            next_control_check = now + CONTROL_POLL_INTERVAL_S
+            next_control_check = now + poll_interval
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return delivered
@@ -426,10 +428,10 @@ def main() -> None:
         _handle_control_status(status, observed_status)
         if status == "STOPPED":
             print("[monitor] STOPPED via App - staying in managed mode", flush=True)
-            _managed_window(CONTROL_POLL_INTERVAL_S, flush_pending, wait_for_start=True)
+            _managed_window(MANAGED_WINDOW_S, flush_pending, wait_for_start=True)
             continue
         if status != "START":
-            _managed_window(MANAGED_WINDOW_S, flush_pending)
+            _managed_window(MANAGED_WINDOW_S, flush_pending, wait_for_start=True)
             continue
 
         try:

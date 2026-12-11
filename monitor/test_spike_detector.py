@@ -13,6 +13,7 @@ from spike_detector import (
     MANAGED_WINDOW_S,
     MONITOR_BATCH_WRITE_INTERVAL_S,
     MONITOR_WINDOW_S,
+    STOPPED_CONTROL_POLL_INTERVAL_S,
     UPLOAD_CONTROL_START_S,
     CaptureState,
     _control_url,
@@ -241,7 +242,7 @@ class RuntimeWindowTests(unittest.TestCase):
 
     def test_stopped_managed_mode_returns_when_start_is_observed(self) -> None:
         clock = [0.0]
-        statuses = iter((("START", None),))
+        statuses = iter((("STOPPED", "STOPPED"), ("START", None)))
 
         with (
             patch("spike_detector.time.monotonic", side_effect=lambda: clock[0]),
@@ -250,13 +251,13 @@ class RuntimeWindowTests(unittest.TestCase):
             patch("spike_detector._scan_shared_devices"),
         ):
             delivered = _managed_window(
-                CONTROL_POLL_INTERVAL_S,
+                MANAGED_WINDOW_S,
                 lambda: False,
                 wait_for_start=True,
             )
 
         self.assertFalse(delivered)
-        self.assertEqual(clock[0], CONTROL_POLL_INTERVAL_S)
+        self.assertEqual(clock[0], STOPPED_CONTROL_POLL_INTERVAL_S * 2)
 
     def test_monitor_switch_disables_network_manager_before_changing_type(self) -> None:
         calls: list[tuple[str, ...]] = []

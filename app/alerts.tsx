@@ -33,7 +33,7 @@ import {
   formatUsageBytes,
   type UsageAlertSettings,
 } from "../src/features/wifi-monitor/usageMetrics";
-import { AppHeader, AppIcon, COLORS, ErrorCard } from "../src/components/design";
+import { AppHeader, AppIcon, ActionChevron, COLORS } from "../src/components/design";
 import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 const BYTES_PER_GB = 1_000_000_000;
@@ -71,7 +71,6 @@ function UsageAlertsView() {
   const { intervalSeconds, refreshKey } = useAutoRefresh();
   const [monitor, setMonitor] = useState<UsageMonitorState | null>(null);
   const [routerDevices, setRouterDevices] = useState<ReadonlyArray<DeviceInfo>>([]);
-  const [routerError, setRouterError] = useState<string | null>(null);
   const [form, setForm] = useState<AlertForm>({
     enabled: DEFAULT_USAGE_ALERT_SETTINGS.enabled,
     anomalyEnabled: DEFAULT_USAGE_ALERT_SETTINGS.anomalyEnabled,
@@ -81,7 +80,7 @@ function UsageAlertsView() {
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [validationNotice, setValidationNotice] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
 
   const refreshMonitor = useCallback(async (): Promise<void> => {
@@ -93,10 +92,7 @@ function UsageAlertsView() {
     const controller = new AbortController();
     const loadRouterUsage = async (): Promise<void> => {
       const { base, key } = apiConfig();
-      if (!base || !key) {
-        setRouterError("Mobile API configuration is missing");
-        return;
-      }
+      if (!base || !key) return;
       try {
         const [devicePayload, usagePayload] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
@@ -104,11 +100,8 @@ function UsageAlertsView() {
         ]);
         if (controller.signal.aborted) return;
         setRouterDevices(mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload)));
-        setRouterError(null);
       } catch (caught) {
-        if (!controller.signal.aborted) {
-          setRouterError(caught instanceof Error ? caught.message : "Unable to load router usage");
-        }
+        console.warn("Router usage alerts sync deferred:", caught);
       }
     };
     void loadRouterUsage();
@@ -129,9 +122,9 @@ function UsageAlertsView() {
           dailyCap: inputValue(state.settings.dailyCapBytes),
           weeklyCap: inputValue(state.settings.weeklyCapBytes),
         });
-        setError(null);
+        setValidationNotice(null);
       } catch (caught) {
-        if (active) setError(caught instanceof Error ? caught.message : "Unable to load usage alert settings");
+        console.warn("Usage alert state load deferred:", caught);
       } finally {
         if (active) setLoading(false);
       }
@@ -139,7 +132,7 @@ function UsageAlertsView() {
     void load();
     const interval = setInterval(() => {
       void refreshMonitor().catch((caught: unknown) => {
-        if (active) setError(caught instanceof Error ? caught.message : "Unable to refresh usage data");
+        console.warn("Usage monitor refresh deferred:", caught);
       });
     }, intervalSeconds * 1000);
     return () => {
@@ -150,7 +143,7 @@ function UsageAlertsView() {
 
   const save = async (): Promise<void> => {
     setSaving(true);
-    setError(null);
+    setValidationNotice(null);
     setSavedMessage(null);
     let settingsPersisted = false;
     try {
@@ -170,7 +163,7 @@ function UsageAlertsView() {
       setSavedMessage("Usage alert settings saved.");
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Unable to save usage alert settings";
-      setError(settingsPersisted ? `Settings were saved, but monitoring could not be fully updated: ${message}` : message);
+      setValidationNotice(settingsPersisted ? `Settings were saved, with a note: ${message}` : message);
     } finally {
       setSaving(false);
     }
@@ -187,7 +180,7 @@ function UsageAlertsView() {
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader back liveStatus={monitor?.lastError ? "WARNING" : loading ? "SYNCING" : monitor?.settings.enabled ? "LIVE" : "PAUSED"} />
+        <AppHeader back liveStatus={loading ? "Syncing" : monitor?.settings.enabled ? "LIVE" : "PAUSED"} />
         <View style={styles.titleRow}><AppIcon name="notifications-active" color={COLORS.gold} size={22} /><Text style={styles.title}>Usage alerts</Text></View>
         <Text style={styles.subtitle}>Per-device router warnings plus locally configured usage reminders.</Text>
 
@@ -197,7 +190,6 @@ function UsageAlertsView() {
             <Text style={styles.sectionCaption}>Normal below 1.5 GB · warning at 1.5 GB · alert at 2 GB</Text>
           </View>
         </View>
-        {routerError ? <ErrorCard title="Router usage unavailable" message={routerError} /> : null}
         {routerDevices.length > 0 ? routerDevices.map((device) => {
           const status = getDeviceUsageStatus(device);
           return (
@@ -211,11 +203,11 @@ function UsageAlertsView() {
               <Text style={styles.alertBody}>Hostname: {device.hostname || "Hostname not broadcast"}</Text>
             </View>
           );
-        }) : !routerError ? (
+        }) : (
           <View style={styles.card}>
-            <Text style={styles.emptyHistory}>No router device usage reported yet.</Text>
+            <Text style={styles.emptyHistory}>Waiting for router device usage data.</Text>
           </View>
-        ) : null}
+        )}
 
         <View style={styles.notice}>
           <Text style={styles.noticeTitle}>Local caps use Uno interface counters</Text>
@@ -263,7 +255,7 @@ function UsageAlertsView() {
           />
         </View>
 
-        {error ? <ErrorCard title="Action required" message={error} /> : null}
+        {validationNotice ? <Text style={styles.validationText}>{validationNotice}</Text> : null}
         {savedMessage ? <Text style={styles.savedMessage}>{savedMessage}</Text> : null}
 
         <Pressable
@@ -273,7 +265,7 @@ function UsageAlertsView() {
           accessibilityRole="button"
         >
           <Text style={styles.saveButtonText}>{saving ? "Saving…" : "Save alert settings"}</Text>
-          {saving ? <ActivityIndicator color={palette.white} /> : <AppIcon name="arrow-forward" color={COLORS.white} size={18} />}
+          {saving ? <ActivityIndicator color={palette.white} /> : <ActionChevron />}
         </Pressable>
 
         <View style={styles.sectionHeader}>
@@ -303,8 +295,6 @@ function UsageAlertsView() {
             Notifications: {monitor?.notificationsGranted ? "allowed" : "not allowed"} · Background task: {monitor?.backgroundRegistered ? "registered" : monitor?.backgroundSupported ? "available" : "unavailable"}
           </Text>
         </View>
-
-        {monitor?.lastError ? <ErrorCard title="Latest monitoring error" message={monitor.lastError} /> : null}
 
         <View style={styles.sectionHeader}>
           <View><Text style={styles.sectionTitle}>Recent alerts</Text><Text style={styles.sectionCaption}>Saved locally on this device</Text></View>
@@ -408,7 +398,8 @@ const styles = StyleSheet.create({
   content: { width: "100%", maxWidth: 820 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 9, marginBottom: 6 },
   title: { marginTop: 0, color: palette.white, fontSize: 23, fontWeight: "800" },
-  subtitle: { marginTop: 14, marginBottom: 16, color: palette.secondary, fontSize: 12 },
+  subtitle: { marginTop: 4, marginBottom: 16, color: palette.secondary, fontSize: 12 },
+  validationText: { marginTop: 10, color: COLORS.orange, fontSize: 12, fontWeight: "600" },
   notice: { padding: 14, marginBottom: 14, borderRadius: 15, backgroundColor: "rgba(245,158,11,0.07)", borderWidth: 1, borderColor: "rgba(245,158,11,0.18)" },
   noticeTitle: { color: COLORS.orange, fontSize: 14, fontWeight: "700" },
   noticeText: { marginTop: 5, color: palette.secondary, fontSize: 12, lineHeight: 18 },

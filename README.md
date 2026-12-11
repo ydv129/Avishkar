@@ -53,13 +53,13 @@ flowchart LR
          │                            ├─ Flush batches every 5s -> /data/queue.db
          │                            ├─ Immediate break on >=10 MiB in 5s ("spike_alert")
          │                            └─ Restore managed Wi-Fi -> 60s Managed Window:
-         │                                 ├─ t=15s: ARP/ping discovery ("device_discovery")
-         │                                 └─ t=35s: Flush /data/queue.db -> /api/wifi-stats
+         │                                 ├─ t=5s: ARP/ping discovery ("device_discovery")
+         │                                 └─ t=10s: Flush /data/queue.db -> /api/wifi-stats
          │
-         └── status == "STOPPED" (or unreachable) ──► Stay in managed/shared Wi-Fi mode:
-                                                        ├─ t=15s: ARP/ping discovery
-                                                        ├─ t=35s: Upload inventory -> /api/wifi-stats
-                                                        └─ Poll /api/control -> switch back on START
+         └── status == "STOPPED" (or unreachable) ──► Stay in managed/shared Wi-Fi mode (60s cycle):
+                                                        ├─ t=5s: ARP/ping discovery
+                                                        ├─ t=10s: Upload inventory -> /api/wifi-stats
+                                                        └─ Poll /api/control every 10s -> switch on START
 ```
 
 ---
@@ -240,6 +240,6 @@ python3 -m unittest discover -s src/features/wifi-monitor -v
 
 - **Thresholds**: The app warns from **1.5 GiB** daily per device and marks **2 GiB** as reached; the Uno monitor triggers an immediate `spike_alert` when a single MAC transfers **10 MiB** within **5 seconds**.
 - **Online status**: `/api/devices` treats devices seen within the last **5 minutes** as online (aligned with the ~3-minute monitor/managed cycle).
-- **Control lag**: Switching between `START` and `STOPPED` in Settings updates Neon immediately; the Uno applies the transition on its next control poll (up to 3 minutes while in a monitor window).
-- **Graphs & Reports**: `/api/usage` currently returns cumulative and daily totals per MAC without historical time-series `samples` arrays, so line charts remain in their waiting state until sample history storage is added. Reports are built in memory from live API responses.
+- **Control lag**: Switching between `START` and `STOPPED` in Settings updates Neon immediately. From `STOPPED` (shared mode), Uno polls `/api/control` every **10 seconds** and enters monitor mode right away. From active monitor capture (`START`), Uno checks after finishing its active cycle.
+- **Graphs & Reports**: `/api/usage` returns cumulative (`bytes_total`), daily (`daily_bytes`), download (`received_bytes`), and upload (`transmitted_bytes`) totals per MAC plus `updated_at`; the app records consecutive observed counter snapshots locally to plot interval speeds and per-device report history.
 - **Local notifications**: Native background sampling (15-minute OS minimum) and local notifications require a native Android/iOS build and are skipped on Web.

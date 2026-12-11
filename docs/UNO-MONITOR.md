@@ -25,9 +25,10 @@ Defined in [`monitor/spike_detector.py`](../monitor/spike_detector.py):
 | `MONITOR_BATCH_WRITE_INTERVAL_S` | `5` seconds | Interval between `CaptureState.drain_report()` writes to SQLite |
 | `MANAGED_WINDOW_S` | `60` seconds | Managed Wi-Fi window following a capture cycle |
 | `COOLDOWN_S` | `60` seconds | Minimum managed window duration after a `spike_alert` (`max(MANAGED_WINDOW_S, COOLDOWN_S)`) |
-| `CONTROL_POLL_INTERVAL_S` | `180` seconds | Polling interval (`MONITOR_WINDOW_S + MANAGED_WINDOW_S`) while waiting in `STOPPED` mode |
-| `DISCOVERY_START_S` | `15` seconds | Delay into a managed window before running ARP/ping discovery |
-| `UPLOAD_CONTROL_START_S` | `35` seconds | Delay into a managed window before flushing `/data/queue.db` to Vercel |
+| `DISCOVERY_START_S` | `5` seconds | Delay into a managed window before running ARP/ping discovery |
+| `UPLOAD_CONTROL_START_S` | `10` seconds | Delay into a managed window before flushing `/data/queue.db` to Vercel |
+| `STOPPED_CONTROL_POLL_INTERVAL_S` | `10` seconds | Polling interval in `STOPPED` / recovery mode so `START` takes effect within ~10s |
+| `CONTROL_POLL_INTERVAL_S` | `180` seconds | Baseline full cycle interval (`MONITOR_WINDOW_S + MANAGED_WINDOW_S`) |
 | `WIFI_CONNECT_ATTEMPTS` | `3` attempts (`5s` delay) | Retries for `nmcli con up <WIFI_CONNECTION>` when restoring managed Wi-Fi |
 
 ### Environment Variables Resolved by the Edge Monitor
@@ -68,11 +69,11 @@ Defined in [`monitor/spike_detector.py`](../monitor/spike_detector.py):
 
 ## Shared-Mode Device Discovery (`device_tracker.py`)
 
-When running in managed mode (`DISCOVERY_START_S = 15s` into `_managed_window`), `_scan_shared_devices()` calls `discover_devices()` to inspect the local network without relying on router admin APIs:
+When running in managed mode (`DISCOVERY_START_S = 5s` into `_managed_window`), `_scan_shared_devices()` calls `discover_devices()` to inspect the local network without relying on router admin APIs:
 
 1. **Active Local IP Detection (`_local_ip`)**: Opens an unconnected-data UDP socket to `1.1.1.1:80` and calls `getsockname()[0]` (no external traffic is required). Returns `DiscoveryResult((), "No real device - Run on Uno Q / real WiFi")` if no route exists.
 2. **Kernel Route & Subnet Resolution (`_route_info`)**: Parses `/proc/net/route` little-endian hex fields (`Destination`, `Gateway`, `Mask`, `Flags`) to pick the most specific active route (`Flags & 0x3 == 0x1`, longest prefix) containing `local_ip`, plus the default gateway (`0.0.0.0`, `Flags & 0x3 == 0x3`). Falls back to `<local_ip>/24` if no route entry matches.
-3. **Concurrent Ping Sweep (`ThreadPoolExecutor`, `PING_WORKERS = 16`)**: Pings every host address in `selected_network.hosts()` (`ping -n -c 1 -W 1 <ip>`) to populate the kernel ARP cache.
+3. **Concurrent Ping Sweep (`ThreadPoolExecutor`, `PING_WORKERS = 32`)**: Pings host addresses (`ping -n -c 1 -W 1 <ip>`), bounding sweeps on large subnets (`prefixlen < 22`) to the enclosing `/24` around `local_ip`, to populate the kernel ARP cache rapidly.
 4. **Neighbor Table Merge (`_read_neighbor_table`)**: Reads `ip neigh show` first (keeping valid IPv4 + `dev` + `lladdr` MAC entries), then fills any missing entries from `/proc/net/arp` (skipping incomplete `0x0` entries).
 5. **Gateway & Local Host**: Adds the Uno's own interface MAC from `/sys/class/net/<iface>/address` (`reachable=True`) and adds `gateway_ip` with `reachable=False` only if it was missing from ARP.
 6. **Queue Format**: Valid MAC entries are queued into `/data/queue.db` with `event_type: "device_discovery"` and zeroed byte counters (`bytes: 0`, `received_bytes: 0`, `transmitted_bytes: 0`).
