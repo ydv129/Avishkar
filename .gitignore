@@ -4,3 +4,9 @@ __pycache__/
 .env
 node_modules
 .expo
+data/
+.agents/
+.cursor/
+.githooks/
+.github/
+.qoder/

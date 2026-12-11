@@ -1,75 +1,182 @@
 # NetGuard
 
-NetGuard is a defensive network-monitoring app for the user's own network and devices. It combines an Expo app, Vercel API handlers, and gateway telemetry. It must not invent devices, traffic totals, reports, or verification results.
+NetGuard is a defensive Wi-Fi monitoring system for your own network and devices. It pairs a lightweight Python packet/ARP monitor on an **Uno Q** (`linux/arm64` Docker) with **Vercel** serverless APIs, **Neon Postgres**, and an **Expo Router** mobile/web app.
 
-## Project layout
+It reports only measured kernel/packet telemetry and never invents devices, traffic totals, or verification results.
 
-- `app/` - Active Expo Router routes used by `expo-router/entry`.
-- `assets/icon.png` - NetGuard launcher icon.
-- `src/features/wifi-monitor/` - Wi-Fi monitoring and local usage-alert logic.
-- `src/mobile/` - Additional/older mobile screens, hooks, and services; it is not the active root route tree.
-- `api/` - Vercel serverless API handlers.
-- `src/cloud/` - Gateway and cloud integration code.
-- `src/server/` - Neon Postgres and push notification helpers.
+---
 
-The Stage 5 instructions also refer to `src/mobile/app/`; the active app in this checkout is the root `app/` directory. Keep that distinction in mind when adding routes.
+## Architecture & Data Flow
 
-## Current stage status
+```mermaid
+flowchart LR
+    subgraph Uno["Uno Q (monitor/spike_detector.py)"]
+        CAP["Monitor Mode (120s)<br/>Scapy Dot11 + 10 MiB/5s Spike"]
+        ARP["Shared/Managed Mode<br/>ARP & Ping Sweep (device_tracker.py)"]
+        SQLITE[("SQLite Queue<br/>/data/queue.db")]
+        CAP --> SQLITE
+        ARP --> SQLITE
+    end
 
-| Stage | Status |
-| --- | --- |
-| 1 · Wi-Fi monitoring | Mode 1 router and monitor containers create the Uno Q access point, discover DHCP/ARP clients, and count per-device WAN traffic. Hardware and WAN-interface validation are still required. |
-| 2 · Reports | The active Reports screen shows recent in-memory telemetry snapshots from Neon-backed APIs. |
-| 3 · Vercel API | Device telemetry, alerts, and monitor control state use Neon Postgres. Configure the app and ingestion keys plus `DATABASE_URL` before use. |
-| 4 · Mobile app | The active Expo app includes dashboard, graph, reports, status, settings, and usage-alert screens. Native notification/background behavior still needs validation on real Android/iOS builds. |
+    subgraph Vercel["Vercel Serverless API (api/*.js)"]
+        INGEST["POST /api/wifi-stats<br/>(NETGUARD_INGEST_API_KEY)"]
+        CTRL["GET/POST /api/control<br/>(NETGUARD_API_KEY)"]
+        DEV["GET /api/devices"]
+        USE["GET /api/usage"]
+    end
 
-Signed GitHub integrity recovery is not configured. The self-healing endpoint reports that state explicitly; it does not pull, replace, or execute source code.
+    NEON[("Neon Postgres<br/>devices, events, alerts,<br/>control, push_tokens")]
 
-## Run locally (development computer)
+    subgraph App["Expo Router App (app/)"]
+        UI["Home · Devices · Graph · Reports · Settings"]
+        LOCAL["Local Interface Alerts<br/>(usageAlerts.ts)"]
+    end
 
-Use a Node.js release supported by Expo SDK 58 (`^22.13.0`, `^24.3.0`, `^26.0.0`, or `>=27.0.0`) and `pnpm`. Run from the repository root:
-
-```bash
-pnpm install --frozen-lockfile
-pnpm run typecheck
-pnpm run test:usage
-pnpm run start
+    SQLITE -- "HTTPS flush (sync.py)" --> INGEST
+    Uno <-- "Poll START / STOPPED" --> CTRL
+    INGEST --> NEON
+    CTRL <--> NEON
+    NEON --> DEV
+    NEON --> USE
+    DEV --> UI
+    USE --> UI
+    CTRL <--> UI
+    USE --> LOCAL
 ```
 
-`pnpm run start` opens the Expo development server. To start a platform directly, use `pnpm run android`, `pnpm run ios`, or `pnpm run web`. Local notifications and scheduled background sampling require a native app build; they are not fully testable in a browser.
+### Uno Q Mode Lifecycle
 
-Create `.env` in the repository root for the app's API connection:
+```text
+  [GET /api/control]
+         │
+         ├── status == "START" ──► Enter wlan0 monitor mode (120s, Scapy Dot11)
+         │                            ├─ Flush batches every 5s -> /data/queue.db
+         │                            ├─ Immediate break on >=10 MiB in 5s ("spike_alert")
+         │                            └─ Restore managed Wi-Fi -> 60s Managed Window:
+         │                                 ├─ t=15s: ARP/ping discovery ("device_discovery")
+         │                                 └─ t=35s: Flush /data/queue.db -> /api/wifi-stats
+         │
+         └── status == "STOPPED" (or unreachable) ──► Stay in managed/shared Wi-Fi mode:
+                                                        ├─ t=15s: ARP/ping discovery
+                                                        ├─ t=35s: Upload inventory -> /api/wifi-stats
+                                                        └─ Poll /api/control -> switch back on START
+```
 
+---
+
+## App Screen Wireframe
+
+```text
++-----------------------------------------------------------------------+
+|  [Logo] NetGuard                                   ● Connected / SYNC |
++-----------------------------------------------------------------------+
+|  / (Home)                                                             |
+|  +-----------------------------------------------------------------+  |
+|  | Total Usage (Sum of device WAN totals)   Live speed · Refresh   |  |
+|  +-----------------------------------------------------------------+  |
+|  | Live Graph Preview  (/graph)                                    |  |
+|  +-----------------------------------------------------------------+  |
+|  | Devices (N)                         View all -> /?view=devices  |  |
+|  |  | [Icon] Device Name            [● Online]                     |  |
+|  |  |        192.168.1.x · Vendor                                  |  |
+|  |  |        [aa:bb:cc:dd:ee:ff ❐]  [Normal / 2 GB alert]          |  |
+|  |  |        Today: 120 MB · Total: 1.4 GB                     >   |  |
+|  +-----------------------------------------------------------------+  |
+|  | Alerts (Neon + local caps)          View all -> /reports        |  |
+|  +-----------------------------------------------------------------+  |
++-----------------------------------------------------------------------+
+|  [Devices]      [Graph]       (( Home ))      [Reports]    [Settings] |
++-----------------------------------------------------------------------+
+
+Sub-routes:
+  • /device/[id]  — Device identity, copyable MAC, custom local rename, samples
+  • /status       — Live device inventory & combined router WAN counter summary
+  • /alerts       — Local hourly / daily / weekly caps & 2x anomaly notifications
+  • /settings     — Monitor Control (START/STOP), auto-refresh, device names,
+                    permissions check, and link to /status & /alerts
+```
+
+---
+
+## Project Layout
+
+```text
+Avishkar/
+├── api/                         # Vercel serverless handlers (ESM)
+│   ├── control.js               # GET/POST monitor START/STOP state (auto-heals control table)
+│   ├── devices.js               # GET discovered devices (5-minute online window)
+│   ├── usage.js                 # GET per-device bytes, daily totals, alerts, wlan0 aggregate
+│   └── wifi-stats.js            # POST telemetry ingestion (routine_report, spike_alert, device_discovery)
+├── app/                         # Active Expo Router screens (entry: expo-router/entry)
+│   ├── _layout.tsx              # Root stack + bottom tab bar + usage monitor bootstrap
+│   ├── index.tsx                # Home dashboard & Devices view (/?view=devices)
+│   ├── graph.tsx                # Network speed & sample history
+│   ├── reports.tsx              # In-memory per-device WAN snapshot reports
+│   ├── status.tsx               # System status route (/status)
+│   ├── alerts.tsx               # Local hourly/daily/weekly usage caps & notifications
+│   ├── settings.tsx             # Monitor START/STOP, auto-refresh, device names, permissions
+│   └── device/[id].tsx          # Individual device detail & local rename
+├── assets/images/               # App icon, logo, splash screen
+├── monitor/                     # Uno Q capture & cloud sync container
+│   ├── Dockerfile               # Python 3.12-slim + iw/iproute2/iputils-ping/nmcli + scapy
+│   ├── spike_detector.py        # Monitor/managed mode loop & 10 MiB/5s spike detector
+│   ├── sync.py                  # Persistent SQLite offline queue & HTTPS uploader
+│   ├── test_spike_detector.py   # 18 unit tests for capture, control, and mode switching
+│   └── test_sync.py             # SQLite queue retry test
+├── src/
+│   ├── components/              # Shared UI, config, preferences, permissions, monitor control
+│   ├── features/wifi-monitor/   # ARP/ping discovery (device_tracker.py) & local usage alerts
+│   └── server/                  # Neon Postgres client (neon.js), schema (neon-schema.sql), push (push.js)
+├── docker-compose.yml           # Uno Q service definition (512 MiB limit, log rotation)
+├── package.json                 # Expo SDK 58 + React 19 + TypeScript 6 (pnpm)
+├── requirements.txt             # Python runtime dependency (scapy)
+├── tsconfig.json                # Strict TypeScript config
+└── vercel.json                  # Vercel function config (api/*.js maxDuration: 10s)
+```
+
+---
+
+## Environment Variables
+
+Create a root `.env` (never commit real secrets). See [`.env.example`](./.env.example).
+
+### Mobile / Web App (`.env`)
 ```dotenv
 EXPO_PUBLIC_API_BASE_URL=https://avishkarsms1.vercel.app
 EXPO_PUBLIC_NETGUARD_API_KEY=<your-client-api-key>
+```
+*(Fallback names `EXPO_PUBLIC_API_BASE`, `EXPO_PUBLIC_API_KEY`, and `EXPO_PUBLIC_CONTROL_API_KEY` are also supported.)*
+
+### Uno Q Monitor (`.env` on Uno Q)
+```dotenv
+EXPO_PUBLIC_API_BASE_URL=https://avishkarsms1.vercel.app
+NETGUARD_STATS_ENDPOINT=https://avishkarsms1.vercel.app/api/wifi-stats
+NETGUARD_API_KEY=<your-client-api-key>
 NETGUARD_INGEST_API_KEY=<separate-router-ingestion-key>
-# NETGUARD_API_KEY is optional; the monitor defaults to EXPO_PUBLIC_NETGUARD_API_KEY
-# Optional override; defaults to <EXPO_PUBLIC_API_BASE_URL>/api/wifi-stats
-# NETGUARD_STATS_ENDPOINT=https://avishkarsms1.vercel.app/api/wifi-stats
+WIFI_IFACE=wlan0
+WIFI_CONNECTION=<your-nmcli-hotspot-profile-name>
+DATABASE_PATH=/data/queue.db
 ```
 
-Replace the placeholder locally; do not commit a real key. `EXPO_PUBLIC_` variables are bundled into the app and are not confidential.
-
-## Deploy the Vercel API
-
-The current configured API base URL is [`https://avishkarsms1.vercel.app`](https://avishkarsms1.vercel.app). It serves API routes, not a website; a 404 at `/` is expected. API routes require the `x-api-key` header. An unauthenticated request returning 401 only confirms that the route is reachable; it does not confirm gateway data is working.
-
-Before deploying, configure these server-side variables in the Vercel project settings:
-
+### Vercel Project Settings (Server-Side Only)
 ```text
-NETGUARD_API_KEY=<app-client-api-key>
+DATABASE_URL=<neon-pooled-postgres-connection-string>
+NETGUARD_API_KEY=<your-client-api-key>
 NETGUARD_INGEST_API_KEY=<separate-router-ingestion-key>
-DATABASE_URL=<neon-postgres-connection-string>
+# Optional Expo push delivery for spike alerts:
+EXPO_PUSH_ENDPOINT=https://exp.host/--/api/v2/push/send
+EXPO_PUSH_ACCESS_TOKEN=
 ```
 
-Run [`src/server/neon-schema.sql`](./src/server/neon-schema.sql) in the Neon SQL Editor before deploying. Use Neon’s pooled connection string for `DATABASE_URL`. Wi-Fi telemetry, device discovery, alerts, push tokens, and monitor control state use Neon. The schema creates empty tables; no Blob data is read or imported.
+---
 
-`EXPO_PUBLIC_NETGUARD_API_KEY` in the app must match `NETGUARD_API_KEY`. The Uno monitor's `NETGUARD_INGEST_API_KEY` must match the separate ingestion key configured in Vercel; keep it separate from the app key. Do not put `DATABASE_URL` or either server-side key in the mobile app.
+## Setup & Deployment Commands
 
-The Uno and app monitor-control checks run every 3 minutes; monitor START/STOP changes may take up to 3 minutes to be observed. App data auto-refresh defaults to 3 minutes and remains adjustable in Settings.
+### 1. Initialize Neon Postgres
+Run [`src/server/neon-schema.sql`](./src/server/neon-schema.sql) in the **Neon SQL Editor** before deploying, and configure Vercel `DATABASE_URL` with Neon's **pooled** connection string.
 
-To deploy manually from this repository, first authenticate and link it to the correct Vercel project, then deploy production:
+### 2. Deploy Vercel API
+Deploy via Git push to `main` (if linked in Vercel) or manually with the Vercel CLI:
 
 ```bash
 pnpm dlx vercel login
@@ -77,72 +184,62 @@ pnpm dlx vercel link
 pnpm dlx vercel --prod
 ```
 
-If Vercel is connected to the GitHub repository, push the reviewed changes to its production branch to trigger the configured deployment. Review `git status` before staging so unrelated files are not included:
+Verify deployed endpoints with an authenticated request (a `401` without `x-api-key` only proves the route exists, not database health):
 
 ```bash
-git status --short
-git add <reviewed-files>
-git commit -m "Finalize NetGuard usage monitoring"
-git push origin main
+curl -sS -H "x-api-key: <NETGUARD_API_KEY>" https://avishkarsms1.vercel.app/api/control
+curl -sS -H "x-api-key: <NETGUARD_API_KEY>" https://avishkarsms1.vercel.app/api/devices
+curl -sS -H "x-api-key: <NETGUARD_API_KEY>" https://avishkarsms1.vercel.app/api/usage
 ```
 
-Verify with an authenticated `GET` request to `https://avishkarsms1.vercel.app/api/status` and `https://avishkarsms1.vercel.app/api/usage`. A successful status response and real interface counters confirm the gateway connection; do not treat an unauthenticated 401 as a successful data check.
-
-## Configure and run Mode 1 on Uno Q
-
-The Uno Q needs Docker Engine, the Docker Compose plugin, and Wi-Fi hardware that supports AP mode. The Wi-Fi AP interface and a separate WAN interface must both be available; set `WAN_IFACE` to the actual internet-facing interface. Add the required values to a private root `.env`; do not commit it. Set `NETGUARD_INGEST_API_KEY` to the separate ingestion key configured in Vercel. `NETGUARD_STATS_ENDPOINT` is optional and defaults to `<EXPO_PUBLIC_API_BASE_URL>/api/wifi-stats`. The same `API_SECRET` (at least 32 characters) is used only for the router-to-monitor HMAC link. `WIFI_PASSWORD` must be 8–63 letters, digits, underscores, or hyphens. Optional Telegram variables enable alert delivery.
-
-Clone the repository once:
+### 3. Run Monitor Container on Uno Q
+Requires Docker Engine, the Docker Compose plugin, NetworkManager (`nmcli`), and a Wi-Fi adapter supporting monitor mode.
 
 ```bash
-git clone https://github.com/HYDRA143/Avishkar.git ~/Avishkar
+git clone https://github.com/ydv129/Avishkar.git ~/Avishkar
 cd ~/Avishkar
-```
-
-On the Uno Q, start both services from the repository root:
-
-```bash
+# Create .env with your keys and WIFI_CONNECTION profile name
 docker compose up -d --build
-docker compose logs -f router monitor
-```
-
-When the app's STOP control keeps Wi-Fi in managed/shared mode, the monitor performs local ARP/ping discovery in the background and uploads the latest device presence to Vercel. View scan and upload status with `docker compose logs -f monitor`. Device traffic counters remain a separate measurement and are not inferred from discovery.
-
-The router creates `UNO-NetGuard`, serves DHCP, and NATs client WAN traffic. It binds its telemetry API to loopback; the monitor polls it locally and uploads device samples over HTTPS. Check service health and the local router endpoint on the Uno Q:
-
-```bash
+docker compose logs -f monitor
 docker compose ps
 ```
 
-No public router tunnel is required. Validate AP/WAN routing and real client traffic on the Uno Q before relying on usage totals or enabling production deployment.
-
-## Run the app
-
-The active routes include `/`, `/graph`, `/reports`, `/status`, `/settings`, and `/alerts`.
-
-## Usage measurements and alerts
-
-Router telemetry reports cumulative per-MAC WAN counters, daily deltas, and DHCP/association status. Neon stores device counters, discovery presence, event IDs, alerts, and monitor control state across serverless requests. The Reports screen builds recent snapshots in memory from the Neon-backed APIs; it does not store a separate report history. If the database is unavailable, the API reports an error; it does not invent traffic totals.
-
-The Uno monitor alerts once per device when measured daily WAN usage reaches 2 GiB and can notify through the Uno display and optional Telegram. The app warns from 1.5 GiB and marks the 2 GiB threshold as reached. It also retains its existing locally stored hourly, daily, and weekly Uno-interface caps and anomaly reminders; these remain separate from router per-device limits.
-
-Usage history begins after monitoring is enabled and the initial counter baseline is collected; there is no retroactive history. Counter resets can leave an interval uncounted. Sampling runs about once per minute while the app is open. OS background tasks have a 15-minute minimum and may be delayed, so background totals and alerts are approximate and may arrive late. Data and alert history are stored locally on the phone.
-
-## Reports and recovery limitations
-
-- Reports in the active app are recent in-memory telemetry snapshots, not durable audit records.
-- GitHub integrity checks require a trusted signed baseline before verification or manual restoration can be implemented safely. No automatic source replacement is enabled.
-
-## Validation
+### 4. Run Mobile / Web App Locally
+Requires Node.js (`^22.13.0`, `^24.3.0`, `^26.0.0`, or `>=27.0.0`) and `pnpm`.
 
 ```bash
+pnpm install --frozen-lockfile
+pnpm run start       # Expo Go / Dev Client menu
+pnpm run android     # Launch Android
+pnpm run ios         # Launch iOS
+pnpm run web         # Launch Web UI
+```
+
+---
+
+## Validation Commands
+
+Run from the repository root:
+
+```bash
+# TypeScript & Expo checks
 pnpm run typecheck
 pnpm run test:usage
 pnpm exec expo install --check
 pnpm exec expo export --platform web --output-dir dist
-bash -n router/start_wifi.sh
-python3 -m unittest discover -s router
-python3 -m unittest discover -s monitor
+
+# Python checks & unit tests
+python3 -m py_compile monitor/spike_detector.py monitor/sync.py src/features/wifi-monitor/device_tracker.py
+python3 -m unittest discover -s monitor -v
+python3 -m unittest discover -s src/features/wifi-monitor -v
 ```
 
-The metrics tests exercise calculations only; their test inputs are isolated from the app and are never used as operational telemetry.
+---
+
+## Operational Notes & Limitations
+
+- **Thresholds**: The app warns from **1.5 GiB** daily per device and marks **2 GiB** as reached; the Uno monitor triggers an immediate `spike_alert` when a single MAC transfers **10 MiB** within **5 seconds**.
+- **Online status**: `/api/devices` treats devices seen within the last **5 minutes** as online (aligned with the ~3-minute monitor/managed cycle).
+- **Control lag**: Switching between `START` and `STOPPED` in Settings updates Neon immediately; the Uno applies the transition on its next control poll (up to 3 minutes while in a monitor window).
+- **Graphs & Reports**: `/api/usage` currently returns cumulative and daily totals per MAC without historical time-series `samples` arrays, so line charts remain in their waiting state until sample history storage is added. Reports are built in memory from live API responses.
+- **Local notifications**: Native background sampling (15-minute OS minimum) and local notifications require a native Android/iOS build and are skipped on Web.
