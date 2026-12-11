@@ -1,5 +1,7 @@
 import { getNeon } from "../src/server/neon.js";
 
+const DEVICE_ONLINE_WINDOW_MS = 5 * 60 * 1000;
+
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -54,23 +56,32 @@ export default async function handler(req, res) {
         ORDER BY "at" DESC
       `,
     ]);
-    const devices = deviceRows.map((device) => ({
-      id: device.mac,
-      mac: device.mac,
-      mac_address: device.mac,
-      name: device.name,
-      hostname: device.name,
-      ip_address: device.ip_address ?? "",
-      reachable: typeof device.reachable === "boolean" ? device.reachable : null,
-      first_seen: asIsoString(device.first_seen),
-      last_seen: asIsoString(device.last_seen),
-      updated_at: asIsoString(device.updated_at),
-      bytes: safeNumber(device.daily_bytes, "daily bytes"),
-      bytes_total: safeNumber(device.bytes, "total bytes"),
-      daily_bytes: safeNumber(device.daily_bytes, "daily bytes"),
-      received_bytes: safeNumber(device.received_bytes, "received bytes"),
-      transmitted_bytes: safeNumber(device.transmitted_bytes, "transmitted bytes"),
-    }));
+    const now = Date.now();
+    const devices = deviceRows.map((device) => {
+      const lastSeen = asIsoString(device.last_seen);
+      const lastSeenAt = lastSeen === null ? Number.NaN : Date.parse(lastSeen);
+      const age = now - lastSeenAt;
+      const recentlySeen = Number.isFinite(age) && age >= -30_000 && age <= DEVICE_ONLINE_WINDOW_MS;
+      return {
+        id: device.mac,
+        mac: device.mac,
+        mac_address: device.mac,
+        name: device.name,
+        hostname: device.name,
+        ip_address: device.ip_address ?? "",
+        reachable: typeof device.reachable === "boolean"
+          ? device.reachable && recentlySeen
+          : null,
+        first_seen: asIsoString(device.first_seen),
+        last_seen: lastSeen,
+        updated_at: asIsoString(device.updated_at),
+        bytes: safeNumber(device.daily_bytes, "daily bytes"),
+        bytes_total: safeNumber(device.bytes, "total bytes"),
+        daily_bytes: safeNumber(device.daily_bytes, "daily bytes"),
+        received_bytes: safeNumber(device.received_bytes, "received bytes"),
+        transmitted_bytes: safeNumber(device.transmitted_bytes, "transmitted bytes"),
+      };
+    });
     const received = safeNumber(
       devices.reduce((total, device) => total + device.received_bytes, 0),
       "combined received bytes",

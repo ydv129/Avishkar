@@ -7,6 +7,7 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
+  isUnoLive,
   mergeLiveDeviceLists,
   type DeviceInfo,
 } from "./index";
@@ -69,7 +70,7 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
           totalBytes: measuredDevices.length
             ? measuredDevices.reduce((total, device) => total + (device.bytesTotal ?? 0), 0)
             : null,
-          routerConnected: usageSource === "uno-wifi",
+          routerConnected: isUnoLive(typeof usageSource === "string" ? usageSource : null, devices),
         });
       } catch (caught) {
         if (controller.signal.aborted) return;

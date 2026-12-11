@@ -386,6 +386,10 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
     last_batch_at = started
     event_type = "routine_report"
     raw_packets_seen = 0
+    mgmt_frames = 0
+    ctrl_frames = 0
+    data_frames = 0
+    ether_frames = 0
     window_bytes_total = 0
     window_macs: set[str] = set()
     payload: dict[str, Any]
@@ -395,8 +399,22 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
             packets_seen_spike = False
 
             def stop_on_spike(packet: Any) -> bool:
-                nonlocal packets_seen_spike, raw_packets_seen
+                nonlocal packets_seen_spike, raw_packets_seen, mgmt_frames, ctrl_frames, data_frames, ether_frames
                 raw_packets_seen += 1
+                haslayer = getattr(packet, "haslayer", None)
+                if callable(haslayer):
+                    if haslayer(Dot11):
+                        frame_type = getattr(packet.getlayer(Dot11), "type", None)
+                        if frame_type == 0:
+                            mgmt_frames += 1
+                        elif frame_type == 1:
+                            ctrl_frames += 1
+                        elif frame_type == 2:
+                            data_frames += 1
+                    else:
+                        ether_type = getattr(sys.modules.get("scapy.all"), "Ether", None)
+                        if ether_type is not None and haslayer(ether_type):
+                            ether_frames += 1
                 packets_seen_spike = _record_packet(packet, state, Dot11)
                 return packets_seen_spike
 
@@ -427,6 +445,7 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                 window_bytes_total += dev["bytes"]
             print(
                 f"[monitor] capture summary ({event_type}): raw_packets={raw_packets_seen} "
+                f"mgmt={mgmt_frames} ctrl={ctrl_frames} data={data_frames} ether={ether_frames} "
                 f"macs={len(window_macs)} bytes={window_bytes_total}",
                 flush=True,
             )

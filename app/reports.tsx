@@ -7,9 +7,12 @@ import {
   deviceCategoryColor,
   DeviceRow,
   fetchJson,
+  fetchMonitorStatus,
   formatBytes,
+  isUnoLive,
   mergeLiveDeviceLists,
   type DeviceInfo,
+  type MonitorStatus,
 } from "./index";
 import { AppHeader, AppIcon, COLORS, LoadingSkeleton } from "../src/components/design";
 import { normalizeDeviceNameKey, readDeviceNames } from "../src/components/preferences";
@@ -27,6 +30,7 @@ let localReports: ReadonlyArray<ReportItem> = [];
 
 function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: number; intervalSeconds: number; deviceId?: string }) {
   const [reports, setReports] = useState<ReadonlyArray<ReportItem>>(localReports);
+  const [monitorStatus, setMonitorStatus] = useState<MonitorStatus>("unknown");
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -45,7 +49,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
   useEffect(() => {
     const controller = new AbortController();
     const load = async (): Promise<void> => {
-      const { base, key } = apiConfig();
+      const { base, key, controlKey } = apiConfig();
       if (!base || !key) {
         setSyncing(true);
         setLoading(false);
@@ -54,11 +58,13 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
       setLoading(reports.length === 0);
       setSyncing(false);
       try {
-        const [devicePayload, usagePayload] = await Promise.all([
+        const [devicePayload, usagePayload, nextMonitorStatus] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
+          fetchMonitorStatus(base, controlKey, controller.signal),
         ]);
         if (controller.signal.aborted) return;
+        setMonitorStatus(nextMonitorStatus);
         const time = Date.now();
         const devices = await recordAndEnrichTelemetry(
           mergeLiveDeviceLists(devicePayload, usagePayload),
@@ -122,7 +128,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={syncing ? "Syncing" : latestReport?.source === "uno-wifi" ? "Connected - UNO-NetGuard" : reports.length ? "Connected - Main Network" : "Syncing"} />
+        <AppHeader liveStatus={syncing ? "Syncing" : isUnoLive(latestReport?.source ?? null, discoveredDevices) ? "Connected - UNO-NetGuard" : reports.length ? "Waiting for Uno" : "Syncing"} />
         <View style={styles.titleRow}>
           <AppIcon name="assessment" color={COLORS.gold} size={22} />
           <Text style={styles.title}>Reports</Text>
@@ -171,6 +177,7 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
                   <DeviceRow
                     device={device}
                     name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
+                    monitorStatus={monitorStatus}
                   />
                   <View style={styles.deviceUsage}>
                     <View style={styles.usageHead}>

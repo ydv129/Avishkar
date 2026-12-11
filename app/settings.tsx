@@ -6,7 +6,7 @@ import { apiConfig } from "../src/components/apiConfig";
 import { ActionChevron, AppHeader, AppIcon, COLORS } from "../src/components/design";
 import { MonitorControl } from "../src/components/monitor-control";
 import { permissionService, type PermissionCheckResult } from "../src/components/permissionService";
-import { parseDevices, fetchJson, type DeviceInfo } from "./index";
+import { parseDevices, fetchJson, isUnoLive, type DeviceInfo } from "./index";
 import {
   normalizeDeviceNameKey,
   readDeviceNames,
@@ -72,8 +72,12 @@ function SettingsView({
         const usageSource = typeof usagePayload === "object" && usagePayload !== null && !Array.isArray(usagePayload)
           ? (usagePayload as Record<string, unknown>).source
           : null;
-        setSettings({ apiConnected: true, routerOnline: usageSource === "uno-wifi" });
-        setDevices(parseDevices(devicePayload));
+        const parsedDevices = parseDevices(devicePayload);
+        setSettings({
+          apiConnected: true,
+          routerOnline: isUnoLive(typeof usageSource === "string" ? usageSource : null, parsedDevices),
+        });
+        setDevices(parsedDevices);
         setLoading(false);
       } catch (caught) {
         if (controller.signal.aborted) return;

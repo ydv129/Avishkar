@@ -8,6 +8,7 @@ import {
   DeviceRow,
   fetchJson,
   formatBytes,
+  isUnoLive,
   mergeLiveDeviceLists,
   type DeviceInfo,
 } from "./index";
@@ -105,7 +106,7 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
       <ScrollView style={styles.screen} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
         <View style={styles.content}>
         <Stack.Screen options={{ headerShown: false }} />
-        <AppHeader liveStatus={syncing ? "Syncing" : source === "uno-wifi" ? "Connected - UNO-NetGuard" : lastUpdated ? "Connected - Main Network" : "Syncing"} />
+        <AppHeader liveStatus={syncing ? "Syncing" : isUnoLive(source, devices) ? "Connected - UNO-NetGuard" : lastUpdated ? "Waiting for Uno" : "Syncing"} />
         <View style={styles.titleRow}>
           <AppIcon name="show-chart" color={COLORS.gold} size={22} />
           <Text style={styles.title}>Usage graph</Text>

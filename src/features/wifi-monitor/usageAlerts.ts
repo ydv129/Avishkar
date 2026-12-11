@@ -261,6 +261,30 @@ export const saveUsageAlertSettings = async (
   await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(validated));
 };
 
+export const registerNativePushToken = async (): Promise<void> => {
+  if (Platform.OS === "web") return;
+  try {
+    const { base, key } = apiConfig();
+    if (!base || !key) return;
+    const Notifications = await import("expo-notifications");
+    const permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted) return;
+    const tokenResult = await Notifications.getExpoPushTokenAsync();
+    const token = tokenResult?.data;
+    if (!token) return;
+    await fetch(`${base}/api/push-token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": key,
+      },
+      body: JSON.stringify({ token }),
+    });
+  } catch (error) {
+    console.warn("Push token registration skipped:", error);
+  }
+};
+
 export const requestUsageNotificationPermission = async (): Promise<void> => {
   if (Platform.OS === "web") {
     throw new Error("Local device notifications require the Android or iOS app");
@@ -276,6 +300,7 @@ export const requestUsageNotificationPermission = async (): Promise<void> => {
   let permission = await Notifications.getPermissionsAsync();
   if (!permission.granted) permission = await Notifications.requestPermissionsAsync();
   if (!permission.granted) throw new Error("Notification permission was not granted");
+  await registerNativePushToken();
   await reconcileBackgroundTask();
 };
 

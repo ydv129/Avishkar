@@ -125,29 +125,35 @@ const entriesFrom = (payload: unknown, key: string): ReadonlyArray<unknown> => {
 
 export const getDeviceIdentity = (ip: string, mac: string): DeviceIdentity => {
   const normalizedMac = normalizeDeviceNameKey(mac);
+  const isValidMac = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(normalizedMac);
+  const isRandomizedMac = isValidMac && (Number.parseInt(normalizedMac.slice(0, 2), 16) & 0x02) !== 0;
   const vendorHint = normalizedMac.startsWith("14:b5:cd")
     ? "Espressif / Arduino"
     : normalizedMac.startsWith("56:bb:b5")
       ? "Local Hotspot"
       : normalizedMac.startsWith("0c:f3:46")
         ? "Xiaomi"
-        : /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(normalizedMac)
-          ? `OUI ${normalizedMac.slice(0, 8).toUpperCase()}`
-          : "Unknown Vendor";
+        : isRandomizedMac
+          ? "Randomized MAC"
+          : isValidMac
+            ? `OUI ${normalizedMac.slice(0, 8).toUpperCase()}`
+            : "Unknown Vendor";
   const category: DeviceCategory = vendorHint === "Espressif / Arduino"
     ? "uno"
     : vendorHint === "Local Hotspot"
       ? "gateway"
-      : vendorHint === "Xiaomi"
+      : vendorHint === "Xiaomi" || isRandomizedMac
         ? "phone"
         : "unknown";
   const name = category === "uno"
     ? "Uno Gateway Monitor"
     : category === "gateway"
       ? "Laptop Hotspot"
-      : category === "phone"
+      : vendorHint === "Xiaomi"
         ? "Phone"
-        : vendorHint;
+        : isRandomizedMac
+          ? "Private Wi-Fi Device"
+          : vendorHint;
   const type: DeviceType = category === "uno"
     ? "Uno Gateway Monitor"
     : category === "gateway"
@@ -243,7 +249,7 @@ export const mergeDeviceLists = (
         ...previous,
         ...device,
         ipAddress: device.ipAddress || previous.ipAddress,
-        reachable: device.reachable ?? previous.reachable,
+        reachable: previous.reachable === false ? false : (device.reachable ?? previous.reachable),
         hostname: device.hostname || previous.hostname,
         bytesTotal: device.bytesTotal ?? previous.bytesTotal,
         dailyBytes: device.dailyBytes ?? previous.dailyBytes,
@@ -471,6 +477,11 @@ export const getDeviceDisplayName = (device: DeviceInfo, savedName?: string): st
   return device.identity.name || device.identity.vendorHint;
 };
 
+export const isUnoLive = (
+  source: string | null,
+  devices: ReadonlyArray<Pick<DeviceInfo, "reachable">>,
+): boolean => source === "uno-wifi" && devices.some((device) => device.reachable === true);
+
 export const getMonitorStatus = (payload: unknown): MonitorStatus => {
   const record = asRecord(payload);
   if (record?.status === "START") return "started";
@@ -643,6 +654,8 @@ function Dashboard({
     : null;
   const liveKbps = measuredDevices.reduce((total, device) => total + (device.liveKbps ?? 0), 0);
   const sampleHistory = aggregateDeviceSamples(data.devices).slice(-7);
+  const unoLive = isUnoLive(data.source, data.devices);
+  const previewDevices = data.devices.slice(0, 4);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "bottom", "left", "right"]}>
@@ -653,9 +666,9 @@ function Dashboard({
           <AppHeader
             liveStatus={data.error
               ? "Syncing"
-              : data.source === "uno-wifi"
+              : unoLive
                 ? "Connected - UNO-NetGuard"
-                : data.connected ? "Connected - Main Network" : "Syncing"}
+                : data.connected ? "Waiting for Uno" : "Syncing"}
           />
           {mode === "devices" ? (
             <>
@@ -736,11 +749,13 @@ function Dashboard({
               <View style={styles.sectionHeading}>
                 <Text style={styles.sectionTitle}>Devices ({data.devices.length})</Text>
                 <Pressable onPress={() => router.push("/?view=devices")} accessibilityRole="button">
-                  <Text style={styles.viewAll}>View all</Text>
+                  <Text style={styles.viewAll}>
+                    {data.devices.length > 4 ? `View all (${data.devices.length})` : "View all"}
+                  </Text>
                 </Pressable>
               </View>
               <View style={styles.deviceStack}>
-                {data.devices.length > 0 ? data.devices.map((device, index) => (
+                {previewDevices.length > 0 ? previewDevices.map((device, index) => (
                   <DeviceRow
                     key={device.id}
                     device={device}
