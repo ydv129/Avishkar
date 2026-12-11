@@ -246,6 +246,7 @@ def enter_monitor_mode() -> bool:
                         print(f"[monitor] unable to set monitor freq {channel_args[0]}; continuing: {fallback_error}", flush=True)
                 else:
                     print(f"[monitor] unable to set monitor freq {channel_args[0]}; continuing: {freq_error}", flush=True)
+        print(f"[monitor] monitor mode active on {WIFI_IFACE} freq_args={channel_args}", flush=True)
         return True
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"[monitor] unable to enter monitor mode; skipping capture cycle: {error}", flush=True)
@@ -390,6 +391,7 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
     ctrl_frames = 0
     data_frames = 0
     ether_frames = 0
+    unknown_logged = 0
     window_bytes_total = 0
     window_macs: set[str] = set()
     payload: dict[str, Any]
@@ -399,7 +401,7 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
             packets_seen_spike = False
 
             def stop_on_spike(packet: Any) -> bool:
-                nonlocal packets_seen_spike, raw_packets_seen, mgmt_frames, ctrl_frames, data_frames, ether_frames
+                nonlocal packets_seen_spike, raw_packets_seen, mgmt_frames, ctrl_frames, data_frames, ether_frames, unknown_logged
                 raw_packets_seen += 1
                 haslayer = getattr(packet, "haslayer", None)
                 if callable(haslayer):
@@ -415,6 +417,11 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                         ether_type = getattr(sys.modules.get("scapy.all"), "Ether", None)
                         if ether_type is not None and haslayer(ether_type):
                             ether_frames += 1
+                        elif unknown_logged < 5:
+                            unknown_logged += 1
+                            summary_fn = getattr(packet, "summary", None)
+                            summary = summary_fn() if callable(summary_fn) else type(packet).__name__
+                            print(f"[monitor] sample non-Dot11 packet: {summary}", flush=True)
                 packets_seen_spike = _record_packet(packet, state, Dot11)
                 return packets_seen_spike
 
