@@ -16,6 +16,7 @@ from spike_detector import (
     STOPPED_CONTROL_POLL_INTERVAL_S,
     UPLOAD_CONTROL_START_S,
     CaptureState,
+    _channel_width_args,
     _control_url,
     _ensure_managed_wifi,
     _get_control_status,
@@ -404,6 +405,18 @@ class RuntimeWindowTests(unittest.TestCase):
         self.assertIn(("nmcli", "con", "up", "Nick Lappy"), calls)
         self.assertNotIn(("nmcli", "dev", "connect", "wlan0"), calls)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 5])
+
+    def test_channel_width_args_preserves_80mhz_40mhz_and_20mhz_widths(self) -> None:
+        vht80_info = "\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n"
+        ht40_plus_info = "\tchannel 6 (2437 MHz), width: 40 MHz, center1: 2447 MHz\n"
+        ht40_minus_info = "\tchannel 11 (2462 MHz), width: 40 MHz, center1: 2452 MHz\n"
+        ht20_info = "\tchannel 1 (2412 MHz), width: 20 MHz, center1: 2412 MHz\n"
+
+        self.assertEqual(_channel_width_args(vht80_info, "5180"), ("5180", "80MHz", "5210"))
+        self.assertEqual(_channel_width_args(ht40_plus_info, "2437"), ("2437", "HT40+"))
+        self.assertEqual(_channel_width_args(ht40_minus_info, "2462"), ("2462", "HT40-"))
+        self.assertEqual(_channel_width_args(ht20_info, "2412"), ("2412", "HT20"))
+        self.assertEqual(_channel_width_args("type managed\n", "2412"), ("2412",))
 
 
 if __name__ == "__main__":

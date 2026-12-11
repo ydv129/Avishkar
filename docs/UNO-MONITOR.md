@@ -57,10 +57,10 @@ Defined in [`monitor/spike_detector.py`](../monitor/spike_detector.py):
 ### Mode Switching Details
 - **`enter_monitor_mode()`**:
   1. Checks `iw dev <iface> info` (`_wireless_type()` must be `"managed"` or `"monitor"`).
-  2. Reads current operating frequency from `iw dev <iface> link` while still in managed mode (`_connected_frequency()`).
+  2. Reads current operating frequency from `iw dev <iface> link` (`_connected_frequency()`) plus channel width (`HT20`, `HT40+`/`HT40-`, `80MHz`, `160MHz`) and `center1` from `iw dev <iface> info` (`_connected_channel_args()`).
   3. Runs `nmcli device set <iface> managed no` and disconnects the interface if active.
   4. Cycles `ip link set <iface> down` -> `iw dev <iface> set type monitor` -> `ip link set <iface> up`. If the driver stays `managed`, waits `2s` and retries once before aborting capture and calling `leave_monitor_mode()`.
-  5. Best-effort channel lock: `iw dev <iface> set freq <frequency>` (logs warning and continues if the driver ignores manual frequency setting).
+  5. Enables `iw dev <iface> set monitor otherbss` (best-effort) and locks the exact channel width/center frequency (`iw dev <iface> set freq ...`, falling back to base frequency if needed).
 - **`_ensure_managed_wifi()`**:
   1. Drops link, restores `type managed`, brings link up, re-enables `nmcli device set <iface> managed yes`.
   2. Executes `nmcli con up <WIFI_CONNECTION>` up to `3` times with `5s` backoff.

@@ -117,8 +117,10 @@ export function MonitorControl() {
         setSyncNotice(null);
 
         if (currentPhase === "CHECKING") {
-          if (control.status === "START") {
+          if (control.status === "START" && control.observedStatus === "START") {
             setPhase("RUNNING");
+          } else if (control.status === "START") {
+            setPhase("STARTING");
           } else if (control.observedStatus === "STOPPED") {
             setCycleStartedAt(null);
             setPhase("STOPPED");
@@ -131,7 +133,13 @@ export function MonitorControl() {
         }
 
         if (currentPhase === "STARTING") {
-          if (control.status === "START") setPhase("RUNNING");
+          if (control.status === "START" && control.observedStatus === "START") {
+            setPhase("RUNNING");
+          } else if (control.status === "STOPPED") {
+            setCycleStartedAt(Date.now());
+            setStopElapsedSeconds(0);
+            setPhase(control.observedStatus === "STOPPED" ? "STOPPED" : "WAITING");
+          }
           return;
         }
 
@@ -201,7 +209,7 @@ export function MonitorControl() {
             ? "Finishing current monitor window before switching to shared mode."
             : "Waiting for Uno confirmation. Keep hotspot ON."
           : phase === "STARTING"
-            ? "Activating packet monitor mode on Uno…"
+            ? "Waiting for Uno to confirm monitor mode (polls every 10s)…"
             : syncNotice ?? "Checking current monitor state";
 
   return (

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 from collections import defaultdict, deque
@@ -121,6 +122,42 @@ def _connected_frequency() -> str:
     return str(int(float(match.group(1))))
 
 
+def _channel_width_args(info_stdout: str, frequency: str) -> tuple[str, ...]:
+    match = re.search(
+        r"^\s*channel\s+\d+\s*\((\d+(?:\.\d+)?)\s*MHz\),\s*width:\s*([^,\r\n]+)(?:,\s*center1:\s*(\d+(?:\.\d+)?)\s*MHz)?",
+        info_stdout,
+        re.MULTILINE,
+    )
+    if match is None:
+        return (frequency,)
+    parsed_freq = str(int(float(match.group(1))))
+    raw_width = match.group(2).strip().lower()
+    center1 = str(int(float(match.group(3)))) if match.group(3) else None
+    if "no ht" in raw_width:
+        return (parsed_freq, "NOHT")
+    if "20 mhz" in raw_width:
+        return (parsed_freq, "HT20")
+    if "40 mhz" in raw_width and center1 is not None:
+        width_flag = "HT40+" if int(center1) >= int(parsed_freq) else "HT40-"
+        return (parsed_freq, width_flag)
+    if "80 mhz" in raw_width and center1 is not None:
+        return (parsed_freq, "80MHz", center1)
+    if "160 mhz" in raw_width and center1 is not None:
+        return (parsed_freq, "160MHz", center1)
+    return (parsed_freq,)
+
+
+def _connected_channel_args() -> tuple[str, ...]:
+    frequency = _connected_frequency()
+    try:
+        info = _run("iw", "dev", WIFI_IFACE, "info", check=False)
+        if info.returncode == 0:
+            return _channel_width_args(info.stdout, frequency)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return (frequency,)
+
+
 def _wireless_type() -> str:
     result = _run("iw", "dev", WIFI_IFACE, "info")
     match = re.search(r"^\s*type\s+([a-z]+)\s*$", result.stdout, re.MULTILINE)
@@ -145,7 +182,7 @@ def enter_monitor_mode() -> bool:
         current_type = _wireless_type()
         if current_type not in ("managed", "monitor"):
             raise RuntimeError(f"Unsupported {WIFI_IFACE} wireless type: {current_type}")
-        frequency = _connected_frequency() if current_type == "managed" else None
+        channel_args = _connected_channel_args() if current_type == "managed" else None
 
         _run("nmcli", "device", "set", WIFI_IFACE, "managed", "no")
         _disconnect_wifi()
@@ -170,11 +207,21 @@ def enter_monitor_mode() -> bool:
         if current_type != "monitor":
             detail = f": {type_error}" if type_error is not None else ""
             raise RuntimeError(f"{WIFI_IFACE} remained {current_type} after one monitor-mode retry{detail}")
-        if frequency is not None:
+        try:
+            _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss")
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass
+        if channel_args is not None:
             try:
-                _run("iw", "dev", WIFI_IFACE, "set", "freq", frequency)
+                _run("iw", "dev", WIFI_IFACE, "set", "freq", *channel_args)
             except (OSError, RuntimeError, subprocess.SubprocessError) as freq_error:
-                print(f"[monitor] unable to set monitor freq {frequency}; continuing: {freq_error}", flush=True)
+                if len(channel_args) > 1:
+                    try:
+                        _run("iw", "dev", WIFI_IFACE, "set", "freq", channel_args[0])
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as fallback_error:
+                        print(f"[monitor] unable to set monitor freq {channel_args[0]}; continuing: {fallback_error}", flush=True)
+                else:
+                    print(f"[monitor] unable to set monitor freq {channel_args[0]}; continuing: {freq_error}", flush=True)
         return True
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"[monitor] unable to enter monitor mode; skipping capture cycle: {error}", flush=True)
@@ -263,26 +310,33 @@ def _ensure_managed_wifi() -> None:
 
 
 def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> bool:
-    if not packet.haslayer(dot11_type):
-        return False
-    frame = packet.getlayer(dot11_type)
-    if frame.type != 2:
-        return False
+    if packet.haslayer(dot11_type):
+        frame = packet.getlayer(dot11_type)
+        if frame.type != 2:
+            return False
 
-    flags = int(frame.FCfield)
-    to_ds = bool(flags & 0x1)
-    from_ds = bool(flags & 0x2)
-    if to_ds and not from_ds:
-        mac, direction = frame.addr2, "transmitted_bytes"
-    elif from_ds and not to_ds:
-        mac, direction = frame.addr1, "received_bytes"
-    elif not to_ds and not from_ds:
-        mac, direction = frame.addr2, "transmitted_bytes"
-    else:
-        mac, direction = frame.addr2, "transmitted_bytes"
-    if not isinstance(mac, str):
-        return False
-    return state.add(mac.lower(), len(packet), direction, time.monotonic())
+        flags = int(frame.FCfield)
+        to_ds = bool(flags & 0x1)
+        from_ds = bool(flags & 0x2)
+        if to_ds and not from_ds:
+            mac, direction = frame.addr2, "transmitted_bytes"
+        elif from_ds and not to_ds:
+            mac, direction = frame.addr1, "received_bytes"
+        elif not to_ds and not from_ds:
+            mac, direction = frame.addr2, "transmitted_bytes"
+        else:
+            mac, direction = frame.addr2, "transmitted_bytes"
+        if not isinstance(mac, str):
+            return False
+        return state.add(mac.lower(), len(packet), direction, time.monotonic())
+
+    ether_type = getattr(sys.modules.get("scapy.all"), "Ether", None)
+    if ether_type is not None and packet.haslayer(ether_type):
+        ether = packet.getlayer(ether_type)
+        src = getattr(ether, "src", None)
+        if isinstance(src, str):
+            return state.add(src.lower(), len(packet), "transmitted_bytes", time.monotonic())
+    return False
 
 
 def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
@@ -294,6 +348,9 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
     started = time.monotonic()
     last_batch_at = started
     event_type = "routine_report"
+    raw_packets_seen = 0
+    window_bytes_total = 0
+    window_macs: set[str] = set()
     payload: dict[str, Any]
     try:
         while time.monotonic() - started < MONITOR_WINDOW_S:
@@ -301,7 +358,8 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
             packets_seen_spike = False
 
             def stop_on_spike(packet: Any) -> bool:
-                nonlocal packets_seen_spike
+                nonlocal packets_seen_spike, raw_packets_seen
+                raw_packets_seen += 1
                 packets_seen_spike = _record_packet(packet, state, Dot11)
                 return packets_seen_spike
 
@@ -309,6 +367,7 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                 iface=WIFI_IFACE,
                 timeout=timeout,
                 store=False,
+                promisc=True,
                 stop_filter=stop_on_spike,
             )
             if packets_seen_spike:
@@ -318,11 +377,22 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
             if now - last_batch_at >= MONITOR_BATCH_WRITE_INTERVAL_S:
                 batch = state.drain_report()
                 if batch is not None:
+                    for dev in batch["devices"]:
+                        window_macs.add(dev["mac"])
+                        window_bytes_total += dev["bytes"]
                     save_payload(batch)
                 last_batch_at = now
     finally:
         try:
             payload = state.report(event_type)
+            for dev in payload["devices"]:
+                window_macs.add(dev["mac"])
+                window_bytes_total += dev["bytes"]
+            print(
+                f"[monitor] capture summary ({event_type}): raw_packets={raw_packets_seen} "
+                f"macs={len(window_macs)} bytes={window_bytes_total}",
+                flush=True,
+            )
             save_payload(payload)
         finally:
             leave_monitor_mode()
@@ -434,6 +504,8 @@ def main() -> None:
             _managed_window(MANAGED_WINDOW_S, flush_pending, wait_for_start=True)
             continue
 
+        if observed_status != "START":
+            _acknowledge_control("START")
         try:
             payload = capture_window(queue_payload)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -448,8 +520,10 @@ def main() -> None:
                         flush=True,
                     )
                     time.sleep(RETRY_INTERVAL_S)
+            _clear_control_acknowledgement("START")
             continue
         if payload is None:
+            _clear_control_acknowledgement("START")
             _managed_window(MANAGED_WINDOW_S, flush_pending)
             continue
         print(

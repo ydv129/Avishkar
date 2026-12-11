@@ -557,6 +557,7 @@ function Dashboard({
     monitorStatus: "unknown",
   });
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+  const [focusTick, setFocusTick] = useState(0);
   const [alerts, setAlerts] = useState<ReadonlyArray<DashboardAlert>>([]);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -625,9 +626,10 @@ function Dashboard({
     return () => {
       controller.abort();
     };
-  }, [refreshKey]);
+  }, [refreshKey, focusTick]);
 
   useFocusEffect(useCallback(() => {
+    setFocusTick((tick) => tick + 1);
     let active = true;
     void readDeviceNames()
       .then((names) => { if (active) setDeviceNames(names); })
