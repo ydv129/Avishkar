@@ -30,7 +30,8 @@ UPLOAD_CONTROL_START_S = 10
 WIFI_CONNECT_ATTEMPTS = 3
 WIFI_CONNECT_RETRY_DELAY_S = 5
 WIFI_IFACE = os.environ.get("WIFI_IFACE", "wlan0")
-WIFI_CONNECTION = os.environ.get("WIFI_CONNECTION", "Nick Lappy")
+WIFI_CONNECTION = os.environ.get("WIFI_CONNECTION", "").strip()
+_remembered_connection: str | None = None
 API_BASE_URL = (
     os.environ.get("EXPO_PUBLIC_API_BASE_URL")
     or os.environ.get("EXPO_PUBLIC_API_BASE")
@@ -167,6 +168,24 @@ def _wireless_type() -> str:
     return match.group(1).lower()
 
 
+def _detect_wifi_connection() -> str | None:
+    try:
+        active = _run("nmcli", "-g", "GENERAL.CONNECTION", "device", "show", WIFI_IFACE, check=False)
+        if active.returncode == 0:
+            name = active.stdout.strip()
+            if name and name != "--":
+                return name
+        saved = _run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", check=False)
+        if saved.returncode == 0:
+            for line in saved.stdout.splitlines():
+                name, _, conn_type = line.rpartition(":")
+                if conn_type.strip() == "802-11-wireless" and name.strip():
+                    return name.strip()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def _disconnect_wifi() -> None:
     result = _run("nmcli", "device", "disconnect", WIFI_IFACE, check=False)
     if result.returncode == 0:
@@ -179,11 +198,15 @@ def _disconnect_wifi() -> None:
 
 
 def enter_monitor_mode() -> bool:
+    global _remembered_connection
     try:
         current_type = _wireless_type()
         if current_type not in ("managed", "monitor"):
             raise RuntimeError(f"Unsupported {WIFI_IFACE} wireless type: {current_type}")
         channel_args = _connected_channel_args() if current_type == "managed" else None
+        detected_connection = _detect_wifi_connection() if current_type == "managed" else None
+        if detected_connection:
+            _remembered_connection = detected_connection
 
         _run("nmcli", "device", "set", WIFI_IFACE, "managed", "no")
         _disconnect_wifi()
@@ -295,19 +318,31 @@ def _clear_control_acknowledgement(status: str) -> None:
 
 
 def _ensure_managed_wifi() -> None:
+    global _remembered_connection
+    if not WIFI_CONNECTION and not _remembered_connection:
+        detected = _detect_wifi_connection()
+        if detected:
+            _remembered_connection = detected
     _run("ip", "link", "set", WIFI_IFACE, "down")
     if _wireless_type() != "managed":
         _run("iw", "dev", WIFI_IFACE, "set", "type", "managed")
     _run("ip", "link", "set", WIFI_IFACE, "up")
     _run("nmcli", "device", "set", WIFI_IFACE, "managed", "yes")
+    target_connection = WIFI_CONNECTION or _remembered_connection or _detect_wifi_connection()
     for attempt in range(WIFI_CONNECT_ATTEMPTS):
         try:
-            _run("nmcli", "con", "up", WIFI_CONNECTION)
+            if target_connection:
+                _run("nmcli", "con", "up", target_connection)
+            else:
+                _run("nmcli", "device", "connect", WIFI_IFACE)
+                target_connection = _detect_wifi_connection()
             _run("iw", "dev", WIFI_IFACE, "set", "power_save", "off", check=False)
             return
         except (OSError, RuntimeError, subprocess.SubprocessError):
             if attempt == WIFI_CONNECT_ATTEMPTS - 1:
                 raise
+            if not target_connection:
+                target_connection = WIFI_CONNECTION or _remembered_connection or _detect_wifi_connection()
             time.sleep(WIFI_CONNECT_RETRY_DELAY_S)
 
 

@@ -33,7 +33,7 @@ Defined in [`monitor/spike_detector.py`](../monitor/spike_detector.py):
 
 ### Environment Variables Resolved by the Edge Monitor
 - `WIFI_IFACE` (default: `"wlan0"`)
-- `WIFI_CONNECTION` (default: `"Nick Lappy"`) — NetworkManager connection profile name for reconnecting after monitor mode
+- `WIFI_CONNECTION` (from `.env`, optional) — NetworkManager connection profile name to reconnect after monitor mode; when unset, `spike_detector.py` remembers the active Wi-Fi/hotspot profile connected before capture (`nmcli -g GENERAL.CONNECTION device show <iface>`) or falls back to saved `802-11-wireless` profiles
 - `DATABASE_PATH` (default: `"/data/queue.db"`)
 - `EXPO_PUBLIC_API_BASE_URL` or fallback `EXPO_PUBLIC_API_BASE` — Base HTTPS origin used for `/api/control`
 - `NETGUARD_STATS_ENDPOINT` — Ingestion URL (if `EXPO_PUBLIC_API_BASE_URL` is unset, `_control_url()` strips trailing `/api/wifi-stats`)

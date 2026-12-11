@@ -28,7 +28,7 @@ Reference template: [`.env.example`](../.env.example). **Never commit real `.env
 | `EXPO_PUBLIC_NETGUARD_API_KEY` | App `.env` | Client API key baked into Expo bundle (fallbacks: `EXPO_PUBLIC_API_KEY`, `EXPO_PUBLIC_CONTROL_API_KEY`) |
 | `NETGUARD_STATS_ENDPOINT` | Uno Q `.env` | Full HTTPS ingestion URL (`https://<vercel-domain>/api/wifi-stats`) |
 | `WIFI_IFACE` | Uno Q `.env` | Wireless interface name (default: `wlan0`) |
-| `WIFI_CONNECTION` | Uno Q `.env` | Host `nmcli` profile name to reconnect after monitor mode (default: `Nick Lappy`) |
+| `WIFI_CONNECTION` | Uno Q `.env` | Host `nmcli` profile name to remember/reconnect after monitor mode (auto-detects active Wi-Fi if omitted) |
 | `DATABASE_PATH` | Uno Q `.env` | Path inside container for SQLite queue (default: `/data/queue.db`) |
 | `EXPO_PUSH_ENDPOINT` | Vercel Settings (Optional) | HTTPS Expo Push API URL (`https://exp.host/--/api/v2/push/send`) |
 | `EXPO_PUSH_ACCESS_TOKEN` | Vercel Settings (Optional) | Bearer token if push gateway access control is enabled |

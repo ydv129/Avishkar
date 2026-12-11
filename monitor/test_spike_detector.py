@@ -385,14 +385,15 @@ class RuntimeWindowTests(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, f"type {mode['value']}\n", "")
             if args == ("iw", "dev", "wlan0", "set", "type", "managed"):
                 mode["value"] = "managed"
-            if args == ("nmcli", "con", "up", "Nick Lappy"):
+            if args == ("nmcli", "con", "up", "MyHotspot"):
                 connection_attempts += 1
                 if connection_attempts < 3:
                     raise RuntimeError("hotspot not found")
             return subprocess.CompletedProcess(args, 0, "", "")
 
         run.side_effect = command
-        _ensure_managed_wifi()
+        with patch("spike_detector.WIFI_CONNECTION", "MyHotspot"):
+            _ensure_managed_wifi()
 
         self.assertEqual(connection_attempts, 3)
         self.assertEqual(calls[:5], [
@@ -402,9 +403,35 @@ class RuntimeWindowTests(unittest.TestCase):
             ("ip", "link", "set", "wlan0", "up"),
             ("nmcli", "device", "set", "wlan0", "managed", "yes"),
         ])
-        self.assertIn(("nmcli", "con", "up", "Nick Lappy"), calls)
+        self.assertIn(("nmcli", "con", "up", "MyHotspot"), calls)
         self.assertNotIn(("nmcli", "dev", "connect", "wlan0"), calls)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 5])
+
+    @patch("spike_detector.time.sleep")
+    @patch("spike_detector._run")
+    def test_managed_wifi_auto_detects_active_connection_when_env_unset(
+        self,
+        run: object,
+        _sleep: object,
+    ) -> None:
+        calls: list[tuple[str, ...]] = []
+
+        def command(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args == ("iw", "dev", "wlan0", "info"):
+                return subprocess.CompletedProcess(args, 0, "type managed\n", "")
+            if args == ("nmcli", "-g", "GENERAL.CONNECTION", "device", "show", "wlan0"):
+                return subprocess.CompletedProcess(args, 0, "AnyPhoneHotspot\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        run.side_effect = command
+        with (
+            patch("spike_detector.WIFI_CONNECTION", ""),
+            patch("spike_detector._remembered_connection", None),
+        ):
+            _ensure_managed_wifi()
+
+        self.assertIn(("nmcli", "con", "up", "AnyPhoneHotspot"), calls)
 
     def test_channel_width_args_preserves_80mhz_40mhz_and_20mhz_widths(self) -> None:
         vht80_info = "\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n"
