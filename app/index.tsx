@@ -367,33 +367,38 @@ export function DeviceRow({
   const targetId = device.macAddress || device.ipAddress;
 
   return (
-    <Pressable
-      onPress={() => {
-        if (targetId) {
-          router.push({ pathname: "/device/[id]", params: { id: targetId } });
-        }
-      }}
-      style={({ pressed }) => [
-        styles.deviceRow,
-        { borderLeftColor: color.text },
-        pressed && targetId ? styles.deviceRowPressed : null,
-      ]}
-      accessibilityRole={targetId ? "button" : undefined}
-      accessibilityLabel={`${getDeviceDisplayName(device, name)}, ${device.identity.type}`}
-      disabled={!targetId}
-    >
-      <View style={[styles.deviceAvatar, { backgroundColor: color.background, borderColor: color.border }]}>
-        <AppIcon name={icon} size={20} color={color.text} />
-      </View>
-      <View style={styles.deviceCopy}>
-        <View style={styles.deviceTitleRow}>
-          <Text style={styles.deviceName} numberOfLines={1}>{getDeviceDisplayName(device, name)}</Text>
-          <View style={[styles.deviceStatusPill, { backgroundColor: statusTone.bg, borderColor: statusTone.border }]}>
-            <View style={[styles.deviceStatusDot, { backgroundColor: statusTone.dot }]} />
-            <Text style={[styles.deviceStatus, { color: statusTone.text }]}>{statusTone.label}</Text>
-          </View>
+    <View style={[styles.deviceRow, { borderLeftColor: color.text }]}>
+      <Pressable
+        onPress={() => {
+          if (targetId) {
+            router.push({ pathname: "/device/[id]", params: { id: targetId } });
+          }
+        }}
+        style={({ pressed }) => [
+          styles.deviceHeaderPress,
+          pressed && targetId ? styles.deviceRowPressed : null,
+        ]}
+        accessibilityRole={targetId ? "button" : undefined}
+        accessibilityLabel={`${getDeviceDisplayName(device, name)}, ${device.identity.type}`}
+        disabled={!targetId}
+      >
+        <View style={[styles.deviceAvatar, { backgroundColor: color.background, borderColor: color.border }]}>
+          <AppIcon name={icon} size={20} color={color.text} />
         </View>
-        <Text style={styles.deviceAddress} numberOfLines={1}>{subtitleParts.join(" · ")}</Text>
+        <View style={styles.deviceCopy}>
+          <View style={styles.deviceTitleRow}>
+            <Text style={styles.deviceName} numberOfLines={1}>{getDeviceDisplayName(device, name)}</Text>
+            <View style={[styles.deviceStatusPill, { backgroundColor: statusTone.bg, borderColor: statusTone.border }]}>
+              <View style={[styles.deviceStatusDot, { backgroundColor: statusTone.dot }]} />
+              <Text style={[styles.deviceStatus, { color: statusTone.text }]}>{statusTone.label}</Text>
+            </View>
+          </View>
+          <Text style={styles.deviceAddress} numberOfLines={1}>{subtitleParts.join(" · ")}</Text>
+        </View>
+        {targetId ? <ActionChevron color={COLORS.secondary} bg="rgba(148,163,184,0.1)" /> : null}
+      </Pressable>
+
+      <View style={styles.deviceFooter}>
         <View style={styles.deviceMetaRow}>
           {device.macAddress ? <CopyableMac macAddress={device.macAddress} label={false} /> : null}
           {device.dailyBytes !== null ? (
@@ -402,7 +407,17 @@ export function DeviceRow({
             </View>
           ) : null}
         </View>
-        <View style={styles.deviceMetricsBar}>
+        <Pressable
+          onPress={() => {
+            if (targetId) {
+              router.push({ pathname: "/device/[id]", params: { id: targetId } });
+            }
+          }}
+          disabled={!targetId}
+          style={({ pressed }) => [styles.deviceMetricsBar, pressed && targetId ? styles.deviceRowPressed : null]}
+          accessibilityRole={targetId ? "button" : undefined}
+          accessibilityLabel={`View traffic details for ${getDeviceDisplayName(device, name)}`}
+        >
           {device.bytesTotal !== null && device.bytesTotal > 0 ? (
             <>
               <Text style={styles.deviceMetricText}>
@@ -429,10 +444,9 @@ export function DeviceRow({
           ) : (
             <Text style={styles.deviceDetailMuted}>Awaiting traffic sample</Text>
           )}
-        </View>
+        </Pressable>
       </View>
-      {targetId ? <ActionChevron color={COLORS.secondary} bg="rgba(148,163,184,0.1)" /> : null}
-    </Pressable>
+    </View>
   );
 }
 
@@ -597,15 +611,14 @@ function Dashboard({
           console.error("Unable to load recent usage alerts", caught);
         });
       } catch (error) {
+        if (controller.signal.aborted) return;
         console.warn("Dashboard telemetry sync deferred:", error);
-        if (!controller.signal.aborted) {
-          setData((current) => ({
-            ...current,
-            loading: false,
-            error: "syncing",
-            connected: false,
-          }));
-        }
+        setData((current) => ({
+          ...current,
+          loading: false,
+          error: "syncing",
+          connected: false,
+        }));
       }
     };
     void load();
@@ -839,10 +852,14 @@ const styles = StyleSheet.create({
   card: { padding: 16, borderRadius: 16, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, shadowColor: "#000", shadowOpacity: 0.14, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 3 },
   deviceStack: { gap: 10 },
   deviceRow: {
-    flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 13,
+    gap: 8, paddingHorizontal: 14, paddingVertical: 13,
     borderRadius: 15, backgroundColor: "#0E1730", borderWidth: 1, borderColor: "rgba(148,163,184,0.16)",
     borderLeftWidth: 3,
   },
+  deviceHeaderPress: {
+    flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 10,
+  },
+  deviceFooter: { paddingLeft: 54, gap: 6 },
   deviceRowPressed: { opacity: 0.84, backgroundColor: "#142042" },
   deviceAvatar: { width: 42, height: 42, borderRadius: 13, alignItems: "center", justifyContent: "center", borderWidth: 1 },
   deviceCopy: { flex: 1, minWidth: 0, gap: 4 },

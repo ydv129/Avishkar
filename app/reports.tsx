@@ -85,11 +85,10 @@ function ReportsView({ refreshKey, intervalSeconds, deviceId }: { refreshKey: nu
         setLastUpdated(time);
         setLoading(false);
       } catch (caught) {
+        if (controller.signal.aborted) return;
         console.warn("Reports telemetry sync deferred:", caught);
-        if (!controller.signal.aborted) {
-          setSyncing(true);
-          setLoading(false);
-        }
+        setSyncing(true);
+        setLoading(false);
       }
     };
     void load();

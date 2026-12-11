@@ -101,6 +101,7 @@ function UsageAlertsView() {
         if (controller.signal.aborted) return;
         setRouterDevices(mergeDeviceLists(parseDevices(devicePayload), parseDevices(usagePayload)));
       } catch (caught) {
+        if (controller.signal.aborted) return;
         console.warn("Router usage alerts sync deferred:", caught);
       }
     };

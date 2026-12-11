@@ -97,14 +97,13 @@ function DeviceDetails() {
           history: device?.samples ?? [],
         });
       } catch (caught) {
+        if (controller.signal.aborted) return;
         console.warn("Device detail sync deferred:", caught);
-        if (!controller.signal.aborted) {
-          setState((current) => ({
-            ...current,
-            loading: false,
-            error: "syncing",
-          }));
-        }
+        setState((current) => ({
+          ...current,
+          loading: false,
+          error: "syncing",
+        }));
       }
     };
     void load();

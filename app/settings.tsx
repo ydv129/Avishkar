@@ -76,11 +76,10 @@ function SettingsView({
         setDevices(parseDevices(devicePayload));
         setLoading(false);
       } catch (caught) {
+        if (controller.signal.aborted) return;
         console.warn("Settings sync deferred:", caught);
-        if (!controller.signal.aborted) {
-          setSettings({ apiConnected: false, routerOnline: false });
-          setLoading(false);
-        }
+        setSettings({ apiConnected: false, routerOnline: false });
+        setLoading(false);
       }
     };
     void load();

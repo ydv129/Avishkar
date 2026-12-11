@@ -64,11 +64,10 @@ function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; inte
         setLastUpdated(now);
         setLoading(false);
       } catch (caught) {
+        if (controller.signal.aborted) return;
         console.warn("Graph telemetry sync deferred:", caught);
-        if (!controller.signal.aborted) {
-          setSyncing(true);
-          setLoading(false);
-        }
+        setSyncing(true);
+        setLoading(false);
       }
     };
     void load();

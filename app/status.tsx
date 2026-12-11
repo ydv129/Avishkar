@@ -72,15 +72,14 @@ function StatusView({ refreshKey, intervalSeconds }: { refreshKey: number; inter
           routerConnected: usageSource === "uno-wifi",
         });
       } catch (caught) {
+        if (controller.signal.aborted) return;
         console.warn("System status sync deferred:", caught);
-        if (!controller.signal.aborted) {
-          setState((current) => ({
-            ...current,
-            loading: false,
-            syncing: true,
-            routerConnected: false,
-          }));
-        }
+        setState((current) => ({
+          ...current,
+          loading: false,
+          syncing: true,
+          routerConnected: false,
+        }));
       }
     };
     void load();
