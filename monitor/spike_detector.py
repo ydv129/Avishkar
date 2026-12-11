@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -302,6 +303,7 @@ def _ensure_managed_wifi() -> None:
     for attempt in range(WIFI_CONNECT_ATTEMPTS):
         try:
             _run("nmcli", "con", "up", WIFI_CONNECTION)
+            _run("iw", "dev", WIFI_IFACE, "set", "power_save", "off", check=False)
             return
         except (OSError, RuntimeError, subprocess.SubprocessError):
             if attempt == WIFI_CONNECT_ATTEMPTS - 1:
@@ -483,6 +485,12 @@ def _scan_shared_devices() -> None:
 
 def main() -> None:
     from sync import flush_pending, queue_payload
+
+    def _raise_system_exit(_signum: int, _frame: Any) -> None:
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _raise_system_exit)
+    signal.signal(signal.SIGINT, _raise_system_exit)
 
     while True:
         try:
