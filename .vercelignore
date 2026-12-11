@@ -8,7 +8,6 @@ src/mobile
 src/features
 src/cloud
 src/shared
-vault
 docs
 .github
 Dockerfile*

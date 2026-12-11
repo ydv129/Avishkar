@@ -11,9 +11,9 @@ import {
   mergeDeviceLists,
   parseDevices,
 } from "./index";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph } from "./_components/design";
-import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
-import { useAutoRefresh } from "./_components/useAutoRefresh";
+import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph } from "../src/components/design";
+import { normalizeDeviceNameKey, readDeviceNames } from "../src/components/preferences";
+import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 function GraphScreen({ refreshKey, intervalSeconds }: { refreshKey: number; intervalSeconds: number }) {
   const [devices, setDevices] = useState<ReturnType<typeof parseDevices>>([]);
@@ -215,7 +215,7 @@ const styles = StyleSheet.create({
   content: { width: "100%", maxWidth: 820 },
   title: { marginTop: 0, marginBottom: 8, color: palette.white, fontSize: 23, fontWeight: "800", letterSpacing: -0.5 },
   subtitle: { marginTop: 14, marginBottom: 19, color: palette.secondary, fontSize: 12 },
-  devicePanel: { padding: 16, marginBottom: 14, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  devicePanel: { gap: 10, padding: 16, marginBottom: 14, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   devicePanelTitle: { marginBottom: 10, color: "#E2E8F0", fontSize: 14, fontWeight: "700" },
   devicePanelEmpty: { paddingVertical: 12, color: palette.muted, fontSize: 12 },
   legendDot: { width: 8, height: 8, borderRadius: 4 },

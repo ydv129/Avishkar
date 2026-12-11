@@ -28,9 +28,19 @@ WIFI_CONNECT_ATTEMPTS = 3
 WIFI_CONNECT_RETRY_DELAY_S = 5
 WIFI_IFACE = os.environ.get("WIFI_IFACE", "wlan0")
 WIFI_CONNECTION = os.environ.get("WIFI_CONNECTION", "Nick Lappy")
-API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
+API_BASE_URL = (
+    os.environ.get("EXPO_PUBLIC_API_BASE_URL")
+    or os.environ.get("EXPO_PUBLIC_API_BASE")
+    or ""
+).rstrip("/")
 STATS_ENDPOINT = os.environ.get("NETGUARD_STATS_ENDPOINT", "").rstrip("/")
-API_KEY = os.environ.get("NETGUARD_API_KEY") or os.environ.get("EXPO_PUBLIC_NETGUARD_API_KEY", "")
+API_KEY = (
+    os.environ.get("NETGUARD_API_KEY")
+    or os.environ.get("EXPO_PUBLIC_NETGUARD_API_KEY")
+    or os.environ.get("EXPO_PUBLIC_CONTROL_API_KEY")
+    or os.environ.get("EXPO_PUBLIC_API_KEY")
+    or ""
+)
 MAC_PATTERN = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
 
@@ -160,7 +170,10 @@ def enter_monitor_mode() -> bool:
             detail = f": {type_error}" if type_error is not None else ""
             raise RuntimeError(f"{WIFI_IFACE} remained {current_type} after one monitor-mode retry{detail}")
         if frequency is not None:
-            _run("iw", "dev", WIFI_IFACE, "set", "freq", frequency)
+            try:
+                _run("iw", "dev", WIFI_IFACE, "set", "freq", frequency)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as freq_error:
+                print(f"[monitor] unable to set monitor freq {frequency}; continuing: {freq_error}", flush=True)
         return True
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"[monitor] unable to enter monitor mode; skipping capture cycle: {error}", flush=True)
@@ -213,8 +226,8 @@ def _get_control_status() -> tuple[str | None, str | None]:
         if observed_status not in ("START", "STOPPED"):
             observed_status = None
         return status, observed_status
-    except (HTTPException, OSError, TimeoutError, URLError, ValueError, json.JSONDecodeError):
-        print("[monitor] control check failed; status unavailable", flush=True)
+    except (HTTPException, OSError, TimeoutError, URLError, ValueError, json.JSONDecodeError) as error:
+        print(f"[monitor] control check failed; status unavailable: {error}", flush=True)
         return None, None
 
 

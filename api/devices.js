@@ -1,6 +1,6 @@
 import { getNeon } from "../src/server/neon.js";
 
-const DEVICE_ONLINE_WINDOW_MS = 3 * 60 * 1000;
+const DEVICE_ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");

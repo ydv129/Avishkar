@@ -11,9 +11,9 @@ import {
   parseDevices,
   type DeviceInfo,
 } from "./index";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "./_components/design";
-import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
-import { useAutoRefresh } from "./_components/useAutoRefresh";
+import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../src/components/design";
+import { normalizeDeviceNameKey, readDeviceNames } from "../src/components/preferences";
+import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 type StatusData = {
   loading: boolean;
@@ -206,7 +206,7 @@ const styles = StyleSheet.create({
   sectionTitle: { color: palette.white, fontSize: 15, fontWeight: "700" },
   sectionCaption: { marginTop: 4, color: palette.muted, fontSize: 12 },
   statusCard: { padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
-  deviceList: { padding: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  deviceList: { gap: 10, padding: 12, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   noDevices: { padding: 14, color: palette.muted, fontSize: 13 },
   statusRow: { minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   rowDivider: { borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.07)" },

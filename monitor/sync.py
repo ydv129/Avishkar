@@ -10,11 +10,19 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-API_BASE_URL = os.environ.get("EXPO_PUBLIC_API_BASE_URL", "").rstrip("/")
+API_BASE_URL = (
+    os.environ.get("EXPO_PUBLIC_API_BASE_URL")
+    or os.environ.get("EXPO_PUBLIC_API_BASE")
+    or ""
+).rstrip("/")
 STATS_ENDPOINT = os.environ.get("NETGUARD_STATS_ENDPOINT") or (
     f"{API_BASE_URL}/api/wifi-stats" if API_BASE_URL else ""
 )
-INGEST_API_KEY = os.environ.get("NETGUARD_INGEST_API_KEY", "")
+INGEST_API_KEY = (
+    os.environ.get("NETGUARD_INGEST_API_KEY")
+    or os.environ.get("EXPO_PUBLIC_INGEST_API_KEY")
+    or ""
+)
 QUEUE_PATH = Path(os.environ.get("DATABASE_PATH", "/data/queue.db"))
 
 

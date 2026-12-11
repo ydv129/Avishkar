@@ -33,8 +33,8 @@ import {
   formatUsageBytes,
   type UsageAlertSettings,
 } from "../src/features/wifi-monitor/usageMetrics";
-import { AppHeader, AppIcon, COLORS, ErrorCard } from "./_components/design";
-import { useAutoRefresh } from "./_components/useAutoRefresh";
+import { AppHeader, AppIcon, COLORS, ErrorCard } from "../src/components/design";
+import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 const BYTES_PER_GB = 1_000_000_000;
 

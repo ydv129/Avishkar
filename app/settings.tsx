@@ -3,8 +3,9 @@ import { ActivityIndicator, Pressable, ScrollView, StatusBar, StyleSheet, Text, 
 import { Link, Stack } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { permissionService } from "../src/mobile/services/permissionService";
-import { AppHeader, AppIcon, COLORS, ErrorCard } from "./_components/design";
-import { MonitorControl } from "./_components/monitor-control";
+import { apiConfig } from "../src/components/apiConfig";
+import { AppHeader, AppIcon, COLORS, ErrorCard } from "../src/components/design";
+import { MonitorControl } from "../src/components/monitor-control";
 import { parseDevices, fetchJson, type DeviceInfo } from "./index";
 import {
   normalizeDeviceNameKey,
@@ -12,21 +13,11 @@ import {
   saveDeviceName,
   REFRESH_INTERVALS,
   type RefreshInterval,
-} from "./_components/preferences";
-import { useAutoRefresh } from "./_components/useAutoRefresh";
+} from "../src/components/preferences";
+import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 type SettingsData = {
   routerOnline: boolean;
-};
-
-const config = (): { base: string; key: string } => {
-  const runtime = globalThis as typeof globalThis & {
-    __NETGUARD_CONFIG__?: { apiBaseUrl?: string; apiKey?: string };
-  };
-  return {
-    base: (runtime.__NETGUARD_CONFIG__?.apiBaseUrl ?? process.env.EXPO_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, ""),
-    key: runtime.__NETGUARD_CONFIG__?.apiKey ?? process.env.EXPO_PUBLIC_NETGUARD_API_KEY ?? "",
-  };
 };
 
 function SettingsView({
@@ -52,7 +43,7 @@ function SettingsView({
   useEffect(() => {
     const controller = new AbortController();
     const load = async (): Promise<void> => {
-      const { base, key } = config();
+      const { base, key } = apiConfig();
       if (!base || !key) {
         setError("Mobile API configuration is missing");
         setLoading(false);
@@ -244,13 +235,13 @@ function SettingsView({
         <View style={styles.sectionHeader}>
           <View><Text style={styles.sectionTitle}>Usage alerts</Text><Text style={styles.sectionCaption}>Router device warnings and local reminders</Text></View>
         </View>
-        <View style={styles.simCard}>
-          <Text style={styles.simCaption}>
+        <View style={styles.alertsCard}>
+          <Text style={styles.alertsCaption}>
             Hourly, daily, and weekly caps plus unusual-usage reminders. These apply only to this Uno's interface.
           </Text>
           <Link href="/alerts" asChild>
-            <Pressable style={({ pressed }) => [styles.manualButton, pressed && styles.pressed]}>
-              <Text style={styles.manualButtonText}>Manage usage alerts</Text>
+            <Pressable style={({ pressed }) => [styles.alertsButton, pressed && styles.pressed]}>
+              <Text style={styles.alertsButtonText}>Manage usage alerts</Text>
               <AppIcon name="arrow-forward" color={COLORS.white} size={18} />
             </Pressable>
           </Link>
@@ -350,6 +341,10 @@ const styles = StyleSheet.create({
   integrityNote: { color: palette.secondary, fontSize: 12, lineHeight: 18 },
   permissionError: { padding: 11, marginTop: 10, borderRadius: 12, backgroundColor: "rgba(239,68,68,0.08)" },
   permissionErrorText: { color: COLORS.red, fontSize: 12 },
+  alertsCard: { padding: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  alertsCaption: { marginTop: 4, color: palette.muted, fontSize: 12, lineHeight: 17 },
+  alertsButton: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 13, borderRadius: 12, backgroundColor: COLORS.blue, borderWidth: 1, borderColor: COLORS.blue },
+  alertsButtonText: { color: COLORS.white, fontSize: 13, fontWeight: "700" },
   permissionCard: { paddingHorizontal: 16, paddingTop: 3, paddingBottom: 16, borderRadius: 16, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   permissionRow: { minHeight: 39, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   permissionLabel: { color: palette.secondary, fontSize: 13 },

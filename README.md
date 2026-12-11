@@ -10,7 +10,7 @@ NetGuard is a defensive network-monitoring app for the user's own network and de
 - `src/mobile/` - Additional/older mobile screens, hooks, and services; it is not the active root route tree.
 - `api/` - Vercel serverless API handlers.
 - `src/cloud/` - Gateway and cloud integration code.
-- `src/features/sim-monitor/` and `src/features/reports/` - SIM and report feature code.
+- `src/server/` - Neon Postgres and push notification helpers.
 
 The Stage 5 instructions also refer to `src/mobile/app/`; the active app in this checkout is the root `app/` directory. Keep that distinction in mind when adding routes.
 
@@ -19,10 +19,9 @@ The Stage 5 instructions also refer to `src/mobile/app/`; the active app in this
 | Stage | Status |
 | --- | --- |
 | 1 · Wi-Fi monitoring | Mode 1 router and monitor containers create the Uno Q access point, discover DHCP/ARP clients, and count per-device WAN traffic. Hardware and WAN-interface validation are still required. |
-| 2 · Reports and signing | Not complete end-to-end. The active Reports screen shows recent in-memory snapshots and labels them unsigned; signature generation and verification are not wired through that screen. |
-| 3 · SIM monitoring | Future scope. This build does not collect real SIM usage. The screen only offers manual Android mobile-data settings; mobile data is never disabled automatically. |
-| 4 · Vercel API | Device telemetry, alerts, and monitor control state use Neon Postgres. Configure the app and ingestion keys plus `DATABASE_URL` before use. |
-| 5 · Mobile app | The active Expo app includes dashboard, graph, reports, status, settings, and usage-alert screens. Native notification/background behavior still needs validation on real Android/iOS builds. |
+| 2 · Reports | The active Reports screen shows recent in-memory telemetry snapshots from Neon-backed APIs. |
+| 3 · Vercel API | Device telemetry, alerts, and monitor control state use Neon Postgres. Configure the app and ingestion keys plus `DATABASE_URL` before use. |
+| 4 · Mobile app | The active Expo app includes dashboard, graph, reports, status, settings, and usage-alert screens. Native notification/background behavior still needs validation on real Android/iOS builds. |
 
 Signed GitHub integrity recovery is not configured. The self-healing endpoint reports that state explicitly; it does not pull, replace, or execute source code.
 
@@ -119,7 +118,7 @@ No public router tunnel is required. Validate AP/WAN routing and real client tra
 
 ## Run the app
 
-The active routes include `/`, `/graph`, `/reports`, `/status`, `/settings`, `/alerts`, and `/sim_bypass`.
+The active routes include `/`, `/graph`, `/reports`, `/status`, `/settings`, and `/alerts`.
 
 ## Usage measurements and alerts
 
@@ -129,10 +128,9 @@ The Uno monitor alerts once per device when measured daily WAN usage reaches 2 G
 
 Usage history begins after monitoring is enabled and the initial counter baseline is collected; there is no retroactive history. Counter resets can leave an interval uncounted. Sampling runs about once per minute while the app is open. OS background tasks have a 15-minute minimum and may be delayed, so background totals and alerts are approximate and may arrive late. Data and alert history are stored locally on the phone.
 
-## Reports, SIM, and recovery limitations
+## Reports and recovery limitations
 
-- Reports in the active app are recent in-memory telemetry snapshots, not signed or durable audit records.
-- SIM usage is unavailable until a supported Android data source and permissions are implemented.
+- Reports in the active app are recent in-memory telemetry snapshots, not durable audit records.
 - GitHub integrity checks require a trusted signed baseline before verification or manual restoration can be implemented safely. No automatic source replacement is enabled.
 
 ## Validation

@@ -17,9 +17,9 @@ import {
   type DeviceSample,
   type MonitorStatus,
 } from "../index";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../_components/design";
-import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName } from "../_components/preferences";
-import { useAutoRefresh } from "../_components/useAutoRefresh";
+import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../../src/components/design";
+import { normalizeDeviceNameKey, readDeviceNames, saveDeviceName } from "../../src/components/preferences";
+import { useAutoRefresh } from "../../src/components/useAutoRefresh";
 
 type DeviceState = {
   loading: boolean;
@@ -59,7 +59,7 @@ function DeviceDetails() {
   useEffect(() => {
     const controller = new AbortController();
     const load = async (): Promise<void> => {
-      const { base, key } = apiConfig();
+      const { base, key, controlKey } = apiConfig();
       if (!base || !key) {
         setState((current) => ({
           ...current,
@@ -75,7 +75,7 @@ function DeviceDetails() {
         const [devicePayload, usagePayload, monitorStatus] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
-          fetchMonitorStatus(base, key, controller.signal),
+          fetchMonitorStatus(base, controlKey, controller.signal),
         ]);
         if (controller.signal.aborted) return;
         const devices = mergeLiveDeviceLists(devicePayload, usagePayload);
@@ -283,39 +283,41 @@ function DeviceDetails() {
                 <Text style={styles.noData}>No router samples collected for this device yet.</Text>
               )}
             </View>
-            <View style={styles.renameCard}>
-              <Text style={styles.sectionTitle}>Edit Name</Text>
-              <TextInput
-                value={deviceName}
-                onChangeText={setDeviceName}
-                placeholder={identity.name}
-                placeholderTextColor={COLORS.secondary}
-                style={styles.nameInput}
-                accessibilityLabel="Device display name"
-              />
-              <Pressable onPress={() => {
-                setNameMessage(null);
-                void saveDeviceName(state.device?.macAddress ?? "", deviceName, state.device?.ipAddress).then((names) => {
-                  setSavedNames(names);
-                  setNameMessage("Name saved on this device.");
-                })
-                  .catch((caught: unknown) => setNameMessage(caught instanceof Error ? caught.message : "Unable to save device name"));
-              }} style={({ pressed }) => [styles.reportButton, pressed && styles.pressed]}>
-                <Text style={styles.reportButtonText}>Save Name</Text>
-              </Pressable>
-              <Pressable onPress={() => {
-                setNameMessage(null);
-                void saveDeviceName(state.device?.macAddress ?? "", null, state.device?.ipAddress).then((names) => {
-                  setSavedNames(names);
-                  setDeviceName("");
-                  setNameMessage("Name reset to default.");
-                })
-                  .catch((caught: unknown) => setNameMessage(caught instanceof Error ? caught.message : "Unable to reset device name"));
-              }} style={({ pressed }) => [styles.resetNameButton, pressed && styles.pressed]}>
-                <Text style={styles.resetNameButtonText}>Reset Name</Text>
-              </Pressable>
-              {nameMessage ? <Text style={styles.nameMessage}>{nameMessage}</Text> : null}
-            </View>
+            {state.device.macAddress.trim() ? (
+              <View style={styles.renameCard}>
+                <Text style={styles.sectionTitle}>Edit Name</Text>
+                <TextInput
+                  value={deviceName}
+                  onChangeText={setDeviceName}
+                  placeholder={identity.name}
+                  placeholderTextColor={COLORS.secondary}
+                  style={styles.nameInput}
+                  accessibilityLabel="Device display name"
+                />
+                <Pressable onPress={() => {
+                  setNameMessage(null);
+                  void saveDeviceName(state.device?.macAddress ?? "", deviceName, state.device?.ipAddress).then((names) => {
+                    setSavedNames(names);
+                    setNameMessage("Name saved on this device.");
+                  })
+                    .catch((caught: unknown) => setNameMessage(caught instanceof Error ? caught.message : "Unable to save device name"));
+                }} style={({ pressed }) => [styles.reportButton, pressed && styles.pressed]}>
+                  <Text style={styles.reportButtonText}>Save Name</Text>
+                </Pressable>
+                <Pressable onPress={() => {
+                  setNameMessage(null);
+                  void saveDeviceName(state.device?.macAddress ?? "", null, state.device?.ipAddress).then((names) => {
+                    setSavedNames(names);
+                    setDeviceName("");
+                    setNameMessage("Name reset to default.");
+                  })
+                    .catch((caught: unknown) => setNameMessage(caught instanceof Error ? caught.message : "Unable to reset device name"));
+                }} style={({ pressed }) => [styles.resetNameButton, pressed && styles.pressed]}>
+                  <Text style={styles.resetNameButtonText}>Reset Name</Text>
+                </Pressable>
+                {nameMessage ? <Text style={styles.nameMessage}>{nameMessage}</Text> : null}
+              </View>
+            ) : null}
             <Link href={{ pathname: "/reports", params: { deviceId: state.device.macAddress || state.device.ipAddress } }} asChild>
               <Pressable style={({ pressed }) => [styles.reportButton, pressed && styles.pressed]}>
                 <Text style={styles.reportButtonText}>View Individual Reports</Text>

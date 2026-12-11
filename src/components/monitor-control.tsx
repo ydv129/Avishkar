@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { apiConfig } from "./apiConfig";
 import { COLORS } from "./design";
 
 type RequestedStatus = "START" | "STOPPED";
@@ -17,16 +18,6 @@ class ControlError extends Error {
     super(message);
   }
 }
-
-const apiConfig = (): { base: string; key: string } => {
-  const runtime = globalThis as typeof globalThis & {
-    __NETGUARD_CONFIG__?: { apiBaseUrl?: string; apiKey?: string };
-  };
-  return {
-    base: (runtime.__NETGUARD_CONFIG__?.apiBaseUrl ?? process.env.EXPO_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, ""),
-    key: runtime.__NETGUARD_CONFIG__?.apiKey ?? process.env.EXPO_PUBLIC_NETGUARD_API_KEY ?? "",
-  };
-};
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -46,15 +37,15 @@ const requestControlApi = async (
   method: "GET" | "POST",
   body?: unknown,
 ): Promise<unknown> => {
-  const { base, key } = apiConfig();
-  if (!base || !key) throw new Error("Mobile API configuration is missing");
+  const { base, controlKey } = apiConfig();
+  if (!base || !controlKey) throw new Error("Mobile API configuration is missing");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch(`${base}${path}`, {
       method,
       headers: {
-        "x-api-key": key,
+        "x-api-key": controlKey,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -166,7 +157,7 @@ export function MonitorControl() {
     };
 
     void poll();
-    const interval = setInterval(() => void poll(), 180_000);
+    const interval = setInterval(() => void poll(), 10_000);
     return () => {
       active = false;
       clearInterval(interval);

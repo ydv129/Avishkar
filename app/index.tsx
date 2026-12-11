@@ -14,11 +14,13 @@ import {
 import * as Clipboard from "expo-clipboard";
 import { Link, Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph, type MaterialIconName } from "./_components/design";
+import { apiConfig } from "../src/components/apiConfig";
+import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton, NetworkLineGraph, type MaterialIconName } from "../src/components/design";
 import { getUsageMonitorState } from "../src/features/wifi-monitor/usageAlerts";
-import { normalizeDeviceNameKey } from "./_components/preferences";
-import { useAutoRefresh } from "./_components/useAutoRefresh";
-import type { UsageMonitorState } from "../src/features/wifi-monitor/usageAlerts";
+import { normalizeDeviceNameKey, readDeviceNames } from "../src/components/preferences";
+import { useAutoRefresh } from "../src/components/useAutoRefresh";
+
+export { apiConfig };
 
 type DashboardAlert = {
   id: string;
@@ -97,16 +99,6 @@ type DashboardData = {
 export type MonitorStatus = "started" | "stopped" | "unknown";
 
 type RecordValue = Record<string, unknown>;
-
-export const apiConfig = (): { base: string; key: string } => {
-  const runtime = globalThis as typeof globalThis & {
-    __NETGUARD_CONFIG__?: { apiBaseUrl?: string; apiKey?: string };
-  };
-  return {
-    base: (runtime.__NETGUARD_CONFIG__?.apiBaseUrl ?? process.env.EXPO_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, ""),
-    key: runtime.__NETGUARD_CONFIG__?.apiKey ?? process.env.EXPO_PUBLIC_NETGUARD_API_KEY ?? "",
-  };
-};
 
 const asRecord = (value: unknown): RecordValue | null =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -273,15 +265,20 @@ export const mergeLiveDeviceLists = (
   discoveredPayload: unknown,
   usagePayload: unknown,
 ): ReadonlyArray<DeviceInfo> => {
-  const onlineDevices = parseDevices(discoveredPayload)
-    .filter((device) => device.reachable === true);
-  const onlineKeys = new Set(onlineDevices.map((device) =>
-    normalizeDeviceNameKey(device.macAddress) || device.ipAddress
-  ));
-  const currentUsage = parseDevices(usagePayload).filter((device) =>
-    onlineKeys.has(normalizeDeviceNameKey(device.macAddress) || device.ipAddress)
+  const merged = mergeDeviceLists(
+    parseDevices(discoveredPayload),
+    parseDevices(usagePayload),
   );
-  return mergeDeviceLists(onlineDevices, currentUsage);
+  return [...merged].sort((left, right) => {
+    const leftRank = left.reachable === true ? 0 : left.reachable === false ? 1 : 2;
+    const rightRank = right.reachable === true ? 0 : right.reachable === false ? 1 : 2;
+    if (leftRank !== rightRank) return leftRank - rightRank;
+    const byteDiff = (right.dailyBytes ?? -1) - (left.dailyBytes ?? -1);
+    if (byteDiff !== 0) return byteDiff;
+    const rightSeen = right.lastSeen ? Date.parse(right.lastSeen) : 0;
+    const leftSeen = left.lastSeen ? Date.parse(left.lastSeen) : 0;
+    return rightSeen - leftSeen;
+  });
 };
 
 export const aggregateDeviceSamples = (
@@ -327,7 +324,7 @@ const parseBackendAlerts = (payload: unknown): ReadonlyArray<DashboardAlert> =>
 
 export function DeviceRow({
   device,
-  divider = false,
+  divider: _divider = false,
   name,
   monitorStatus = "unknown",
 }: {
@@ -343,78 +340,80 @@ export function DeviceRow({
   const hasDistinctHostname = Boolean(
     hostname && hostname.toLowerCase() !== device.macAddress.trim().toLowerCase(),
   );
-  const liveSpeed = monitorStatus === "started"
-    ? `${((device.liveKbps ?? 0) / 8).toFixed(1)} KB/s`
-    : device.liveKbps === null
-      ? "Unavailable"
-      : `${(device.liveKbps / 8).toFixed(1)} KB/s`;
+  const statusTone = stopped
+    ? { label: "Paused", dot: COLORS.orange, text: COLORS.orange, bg: "rgba(249,115,22,0.12)", border: "rgba(249,115,22,0.3)" }
+    : device.reachable === true
+      ? { label: "Online", dot: COLORS.green, text: "#6EE7B7", bg: "rgba(34,197,94,0.12)", border: "rgba(34,197,94,0.3)" }
+      : device.reachable === false
+        ? { label: "Offline", dot: COLORS.red, text: "#FCA5A5", bg: "rgba(239,68,68,0.12)", border: "rgba(239,68,68,0.3)" }
+        : { label: "Seen", dot: COLORS.secondary, text: COLORS.secondary, bg: "rgba(148,163,184,0.12)", border: "rgba(148,163,184,0.25)" };
+  const subtitleParts = [
+    device.ipAddress || "No IP",
+    hasDistinctHostname ? hostname : device.identity.vendorHint,
+  ];
   const icon: MaterialIconName = device.identity.category === "uno"
     ? "security"
     : device.identity.category === "gateway"
       ? "router"
       : device.identity.category === "phone"
         ? "smartphone"
-        : "device-unknown";
+        : "devices";
   const row = (
     <Pressable
       style={({ pressed }) => [
         styles.deviceRow,
-        divider && styles.rowDivider,
-        { backgroundColor: color.background, borderColor: color.border },
+        { borderLeftColor: color.text },
         pressed && styles.deviceRowPressed,
       ]}
       accessibilityRole={device.ipAddress || device.macAddress ? "button" : undefined}
-      accessibilityLabel={`${device.identity.name}, ${device.identity.type}`}
+      accessibilityLabel={`${getDeviceDisplayName(device, name)}, ${device.identity.type}`}
       disabled={!device.ipAddress && !device.macAddress}
     >
       <View style={[styles.deviceAvatar, { backgroundColor: color.background, borderColor: color.border }]}>
-        <AppIcon name={icon} size={22} color={color.text} />
+        <AppIcon name={icon} size={20} color={color.text} />
       </View>
       <View style={styles.deviceCopy}>
         <View style={styles.deviceTitleRow}>
-          <Text style={styles.deviceName}>{getDeviceDisplayName(device, name)}</Text>
-          <View style={[styles.deviceStatusWrap, stopped && styles.deviceMonitorStoppedPill]}>
-            {!stopped && device.reachable !== null
-              ? <AppIcon name={device.reachable ? "check-circle" : "error"} size={15} color={device.reachable ? COLORS.green : COLORS.red} />
-              : null}
-            <Text style={[
-              styles.deviceStatus,
-              device.reachable === true && styles.deviceOnline,
-              device.reachable === false && styles.deviceOffline,
-              stopped && styles.deviceMonitorStoppedText,
-            ]}>
-              {stopped
-                ? "STOPPED - Monitoring paused"
-                : device.reachable === null ? "Status unavailable" : device.reachable ? "Online" : "Offline"}
-            </Text>
+          <Text style={styles.deviceName} numberOfLines={1}>{getDeviceDisplayName(device, name)}</Text>
+          <View style={[styles.deviceStatusPill, { backgroundColor: statusTone.bg, borderColor: statusTone.border }]}>
+            <View style={[styles.deviceStatusDot, { backgroundColor: statusTone.dot }]} />
+            <Text style={[styles.deviceStatus, { color: statusTone.text }]}>{statusTone.label}</Text>
           </View>
         </View>
-        <Text style={styles.deviceAddress}>{device.ipAddress || "IP not reported"}</Text>
-        <Text style={styles.deviceDetail}>Vendor: {device.identity.vendorHint}</Text>
-        {device.macAddress ? <CopyableMac macAddress={device.macAddress} /> : null}
-        {hasDistinctHostname ? <Text style={styles.deviceDetail}>Hostname: {hostname}</Text> : null}
-        {stopped ? (
-          <>
-            <Text style={styles.deviceMonitorPaused}>Live data paused, press START to resume.</Text>
-            <Text style={styles.deviceDetail}>Live: Paused</Text>
-          </>
-        ) : (
-          <>
-            {device.bytesTotal === null || device.bytesTotal === 0 ? (
-              <Text style={styles.deviceDetail}>No traffic yet, waiting for first sample.</Text>
-            ) : (
-              <Text style={styles.deviceDetail}>
-                Total: {formatBytes(device.bytesTotal)} · Today: {device.dailyBytes === null ? "Unavailable" : formatBytes(device.dailyBytes)}
+        <Text style={styles.deviceAddress} numberOfLines={1}>{subtitleParts.join(" · ")}</Text>
+        <View style={styles.deviceMetaRow}>
+          {device.macAddress ? <CopyableMac macAddress={device.macAddress} label={false} /> : null}
+          {!stopped && device.dailyBytes !== null ? (
+            <View style={[styles.usageBadge, { borderColor: usageStatus.color }]}>
+              <Text style={[styles.deviceUsageStatus, { color: usageStatus.color }]}>{usageStatus.label}</Text>
+            </View>
+          ) : null}
+        </View>
+        <View style={styles.deviceMetricsBar}>
+          {stopped ? (
+            <Text style={styles.deviceMonitorPaused}>Live traffic paused</Text>
+          ) : device.bytesTotal === null || device.bytesTotal === 0 ? (
+            <Text style={styles.deviceDetailMuted}>Awaiting traffic sample</Text>
+          ) : (
+            <>
+              <Text style={styles.deviceMetricText}>
+                Today <Text style={styles.deviceMetricStrong}>{device.dailyBytes === null ? "—" : formatBytes(device.dailyBytes)}</Text>
               </Text>
-            )}
-            <Text style={styles.deviceDetail}>Live: {liveSpeed}</Text>
-            {device.dailyBytes !== null
-              ? <Text style={[styles.deviceUsageStatus, { color: usageStatus.color }]}>{usageStatus.label}</Text>
-              : null}
-          </>
-        )}
+              <Text style={styles.deviceMetricDot}>·</Text>
+              <Text style={styles.deviceMetricText}>
+                Total <Text style={styles.deviceMetricStrong}>{formatBytes(device.bytesTotal)}</Text>
+              </Text>
+              {device.liveKbps !== null ? (
+                <>
+                  <Text style={styles.deviceMetricDot}>·</Text>
+                  <Text style={styles.deviceMetricText}>{(device.liveKbps / 8).toFixed(1)} KB/s</Text>
+                </>
+              ) : null}
+            </>
+          )}
+        </View>
       </View>
-      {device.ipAddress || device.macAddress ? <AppIcon name="arrow-forward" size={18} color={COLORS.secondary} /> : null}
+      {device.ipAddress || device.macAddress ? <AppIcon name="chevron-right" size={20} color={COLORS.secondary} /> : null}
     </Pressable>
   );
   if (!device.ipAddress && !device.macAddress) return row;
@@ -494,7 +493,7 @@ export function CopyableMac({
       style={[styles.copyableMac, containerStyle]}
     >
       <Text style={[styles.deviceMac, textStyle]}>{label ? `MAC: ${macAddress}` : macAddress}</Text>
-      <Text style={styles.copyMacAction}>Copy</Text>
+      <AppIcon name="content-copy" size={12} color="#60A5FA" />
     </Pressable>
   );
 }
@@ -536,7 +535,7 @@ function Dashboard({
   useEffect(() => {
     const controller = new AbortController();
     const load = async (): Promise<void> => {
-      const { base, key } = apiConfig();
+      const { base, key, controlKey } = apiConfig();
       if (!base || !key) {
         setData({
           loading: false,
@@ -553,7 +552,7 @@ function Dashboard({
         const [devicePayload, usagePayload, monitorStatus] = await Promise.all([
           fetchJson(`${base}/api/devices`, key, controller.signal),
           fetchJson(`${base}/api/usage`, key, controller.signal),
-          fetchMonitorStatus(base, key, controller.signal),
+          fetchMonitorStatus(base, controlKey, controller.signal),
         ]);
         if (controller.signal.aborted) return;
         const now = Date.now();
@@ -602,7 +601,7 @@ function Dashboard({
 
   useFocusEffect(useCallback(() => {
     let active = true;
-    void import("./_components/preferences").then(({ readDeviceNames }) => readDeviceNames())
+    void readDeviceNames()
       .then((names) => { if (active) setDeviceNames(names); })
       .catch((caught: unknown) => console.error("Unable to load saved device names", caught));
     return () => { active = false; };
@@ -631,8 +630,8 @@ function Dashboard({
           {mode === "devices" ? (
             <>
               <Text style={styles.title}>Devices ({data.devices.length})</Text>
-              <Text style={styles.sectionCaption}>Monitor-reported devices and per-device WAN usage · tap to open details.</Text>
-              <View style={styles.card}>
+              <Text style={styles.sectionCaption}>Discovered devices & per-device WAN usage · tap for details</Text>
+              <View style={styles.deviceStack}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
                   <DeviceRow
                     key={device.id}
@@ -641,7 +640,9 @@ function Dashboard({
                     name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
                     monitorStatus={data.monitorStatus}
                   />
-                )) : <EmptyDevices loading={data.loading} />}
+                )) : (
+                  <View style={styles.card}><EmptyDevices loading={data.loading} /></View>
+                )}
               </View>
               {data.error ? <ErrorCard title="Live data unavailable" message={data.error} /> : null}
             </>
@@ -706,7 +707,7 @@ function Dashboard({
                   <Pressable><Text style={styles.viewAll}>View all</Text></Pressable>
                 </Link>
               </View>
-              <View style={styles.card}>
+              <View style={styles.deviceStack}>
                 {data.devices.length > 0 ? data.devices.map((device, index) => (
                   <DeviceRow
                     key={device.id}
@@ -715,7 +716,9 @@ function Dashboard({
                     name={deviceNames[normalizeDeviceNameKey(device.macAddress)]}
                     monitorStatus={data.monitorStatus}
                   />
-                )) : <EmptyDevices loading={data.loading} />}
+                )) : (
+                  <View style={styles.card}><EmptyDevices loading={data.loading} /></View>
+                )}
               </View>
 
               <View style={styles.sectionHeading}>
@@ -815,29 +818,41 @@ const styles = StyleSheet.create({
   sectionTitleRow: { flexDirection: "row", alignItems: "center", gap: 7 },
   sectionCaption: { marginTop: 4, color: palette.muted, fontSize: 12 },
   card: { padding: 16, borderRadius: 16, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, shadowColor: "#000", shadowOpacity: 0.14, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 3 },
-  deviceRow: { minHeight: 90, flexDirection: "row", alignItems: "center", gap: 11, paddingHorizontal: 10, paddingVertical: 12, marginVertical: 4, borderRadius: 14, borderWidth: 1 },
-  deviceRowPressed: { opacity: 0.78 },
-  rowDivider: { borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.07)" },
-  deviceAvatar: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", borderWidth: 1 },
-  deviceCopy: { flex: 1, minWidth: 0 },
-  deviceTitleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 7, flexWrap: "wrap" },
-  deviceName: { flexShrink: 1, color: "#F1F5F9", fontSize: 14, fontWeight: "700" },
-  deviceAddress: { marginTop: 4, color: palette.secondary, fontSize: 12 },
-  deviceMac: { color: palette.muted, fontSize: 11 },
-  copyableMac: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 4 },
-  copyMacAction: { color: "#60A5FA", fontSize: 10, fontWeight: "700" },
-  deviceDetail: { marginTop: 3, color: palette.secondary, fontSize: 12 },
-  deviceUsageStatus: { marginTop: 4, fontSize: 12, fontWeight: "800" },
+  deviceStack: { gap: 10 },
+  deviceRow: {
+    flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 13,
+    borderRadius: 15, backgroundColor: "#0E1730", borderWidth: 1, borderColor: "rgba(148,163,184,0.16)",
+    borderLeftWidth: 3,
+  },
+  deviceRowPressed: { opacity: 0.84, backgroundColor: "#142042" },
+  deviceAvatar: { width: 42, height: 42, borderRadius: 13, alignItems: "center", justifyContent: "center", borderWidth: 1 },
+  deviceCopy: { flex: 1, minWidth: 0, gap: 4 },
+  deviceTitleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  deviceName: { flex: 1, color: "#F8FAFC", fontSize: 15, fontWeight: "700" },
+  deviceAddress: { color: palette.secondary, fontSize: 12 },
+  deviceMetaRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 2 },
+  deviceMac: { color: "#CBD5E1", fontSize: 11, fontWeight: "600" },
+  copyableMac: {
+    flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingVertical: 3,
+    borderRadius: 8, backgroundColor: "rgba(255,255,255,0.05)", borderWidth: 1, borderColor: "rgba(148,163,184,0.16)",
+  },
+  usageBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 99, borderWidth: 1, backgroundColor: "rgba(15,23,42,0.55)" },
+  deviceUsageStatus: { fontSize: 10, fontWeight: "800", letterSpacing: 0.2 },
+  deviceMetricsBar: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, marginTop: 2 },
+  deviceMetricText: { color: palette.secondary, fontSize: 12 },
+  deviceMetricStrong: { color: "#E2E8F0", fontWeight: "700" },
+  deviceMetricDot: { color: palette.muted, fontSize: 12 },
+  deviceDetailMuted: { color: palette.muted, fontSize: 12, fontStyle: "italic" },
   deviceWarning: { marginTop: 4, color: COLORS.red, fontSize: 12, fontWeight: "800" },
   deviceWarningTitle: { marginBottom: 8, color: COLORS.red, fontSize: 14, fontWeight: "800" },
   routerWarningCard: { borderColor: "rgba(239,68,68,0.42)" },
-  deviceStatusWrap: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
-  deviceStatus: { color: palette.muted, fontSize: 12, fontWeight: "700" },
-  deviceOnline: { color: "#6EE7B7" },
-  deviceOffline: { color: "#FCA5A5" },
-  deviceMonitorStoppedPill: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 99, backgroundColor: "rgba(239,68,68,0.1)", borderWidth: 1, borderColor: "rgba(239,68,68,0.28)" },
-  deviceMonitorStoppedText: { color: "#FCA5A5", fontSize: 9, fontWeight: "800", textAlign: "center" },
-  deviceMonitorPaused: { marginTop: 5, color: COLORS.orange, fontSize: 12, fontWeight: "700" },
+  deviceStatusPill: {
+    flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3,
+    borderRadius: 99, borderWidth: 1,
+  },
+  deviceStatusDot: { width: 6, height: 6, borderRadius: 3 },
+  deviceStatus: { fontSize: 11, fontWeight: "700" },
+  deviceMonitorPaused: { color: COLORS.orange, fontSize: 12, fontWeight: "600" },
   emptyState: { minHeight: 158, alignItems: "center", justifyContent: "center", paddingVertical: 20 },
   emptyIcon: { width: 40, height: 40, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(99,102,241,0.15)" },
   emptyTitle: { marginTop: 11, color: "#E2E8F0", fontSize: 12, fontWeight: "700" },

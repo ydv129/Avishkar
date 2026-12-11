@@ -1,8 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as BackgroundTask from "expo-background-task";
-import * as Notifications from "expo-notifications";
-import * as TaskManager from "expo-task-manager";
 import { AppState, Platform } from "react-native";
+import { apiConfig } from "../../components/apiConfig";
 import {
   calculateUsageTotals,
   counterDelta,
@@ -187,27 +185,11 @@ const readAlerts = async (): Promise<UsageAlertRecord[]> => {
   });
 };
 
-const runtimeConfig = (): { baseUrl: string; apiKey: string } => {
-  const runtime = globalThis as typeof globalThis & {
-    __NETGUARD_CONFIG__?: { apiBaseUrl?: string; apiKey?: string };
-  };
-  return {
-    baseUrl: (
-      runtime.__NETGUARD_CONFIG__?.apiBaseUrl
-      ?? process.env.EXPO_PUBLIC_API_BASE_URL
-      ?? ""
-    ).replace(/\/$/, ""),
-    apiKey: runtime.__NETGUARD_CONFIG__?.apiKey
-      ?? process.env.EXPO_PUBLIC_NETGUARD_API_KEY
-      ?? "",
-  };
-};
-
 const fetchUnoCounters = async (): Promise<Omit<InterfaceCounters, "at">> => {
-  const { baseUrl, apiKey } = runtimeConfig();
-  if (!baseUrl || !apiKey) throw new Error("Mobile API configuration is missing");
-  const response = await fetch(`${baseUrl}/api/usage`, {
-    headers: { "x-api-key": apiKey },
+  const { base, key } = apiConfig();
+  if (!base || !key) throw new Error("Mobile API configuration is missing");
+  const response = await fetch(`${base}/api/usage`, {
+    headers: { "x-api-key": key },
   });
   const payload: unknown = await response.json();
   if (!response.ok) {
@@ -248,6 +230,8 @@ const persistMonitorError = async (error: unknown): Promise<void> => {
 };
 
 const notify = async (alert: UsageAlert): Promise<void> => {
+  if (Platform.OS === "web") return;
+  const Notifications = await import("expo-notifications");
   const permission = await Notifications.getPermissionsAsync();
   if (!permission.granted) {
     throw new Error("Usage limit reached, but local notification permission is not granted");
@@ -281,6 +265,7 @@ export const requestUsageNotificationPermission = async (): Promise<void> => {
   if (Platform.OS === "web") {
     throw new Error("Local device notifications require the Android or iOS app");
   }
+  const Notifications = await import("expo-notifications");
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNEL, {
       name: "Usage alerts",
@@ -296,6 +281,11 @@ export const requestUsageNotificationPermission = async (): Promise<void> => {
 
 export const reconcileBackgroundTask = async (): Promise<boolean> => {
   if (Platform.OS === "web") return false;
+  const [BackgroundTask, Notifications, TaskManager] = await Promise.all([
+    import("expo-background-task"),
+    import("expo-notifications"),
+    import("expo-task-manager"),
+  ]);
   const settings = await readSettings();
   const permission = await Notifications.getPermissionsAsync();
   const registered = await TaskManager.isTaskRegisteredAsync(TASK_NAME);
@@ -366,13 +356,20 @@ export const getUsageMonitorState = async (now = Date.now()): Promise<UsageMonit
     readAlerts(),
     AsyncStorage.getItem(ERROR_KEY),
   ]);
-  const notificationsGranted = Platform.OS !== "web"
-    && (await Notifications.getPermissionsAsync()).granted;
-  const backgroundStatus = Platform.OS === "web"
-    ? BackgroundTask.BackgroundTaskStatus.Restricted
-    : await BackgroundTask.getStatusAsync();
-  const backgroundRegistered = Platform.OS !== "web"
-    && await TaskManager.isTaskRegisteredAsync(TASK_NAME);
+  let notificationsGranted = false;
+  let backgroundSupported = false;
+  let backgroundRegistered = false;
+  if (Platform.OS !== "web") {
+    const [BackgroundTask, Notifications, TaskManager] = await Promise.all([
+      import("expo-background-task"),
+      import("expo-notifications"),
+      import("expo-task-manager"),
+    ]);
+    notificationsGranted = (await Notifications.getPermissionsAsync()).granted;
+    const backgroundStatus = await BackgroundTask.getStatusAsync();
+    backgroundSupported = backgroundStatus === BackgroundTask.BackgroundTaskStatus.Available;
+    backgroundRegistered = await TaskManager.isTaskRegisteredAsync(TASK_NAME);
+  }
   return {
     settings,
     totals: calculateUsageTotals(samples, now),
@@ -381,7 +378,7 @@ export const getUsageMonitorState = async (now = Date.now()): Promise<UsageMonit
     lastGapMs: samples.at(-1)?.gapMs ?? null,
     sampleCount: samples.length,
     notificationsGranted,
-    backgroundSupported: backgroundStatus === BackgroundTask.BackgroundTaskStatus.Available,
+    backgroundSupported,
     backgroundRegistered,
     lastError,
   };
@@ -421,26 +418,36 @@ export const startUsageMonitor = (): (() => void) => {
   };
 };
 
-TaskManager.defineTask(TASK_NAME, async ({ error }) => {
-  if (error) {
-    await persistMonitorError(error);
-    return BackgroundTask.BackgroundTaskResult.Failed;
-  }
-  try {
-    await sampleUsageNow();
-    return BackgroundTask.BackgroundTaskResult.Success;
-  } catch (caught) {
-    console.error("NetGuard background usage sample failed", caught);
-    await persistMonitorError(caught);
-    return BackgroundTask.BackgroundTaskResult.Failed;
-  }
-});
+if (Platform.OS !== "web") {
+  void Promise.all([
+    import("expo-task-manager"),
+    import("expo-background-task"),
+    import("expo-notifications"),
+  ]).then(([TaskManager, BackgroundTask, Notifications]) => {
+    TaskManager.defineTask(TASK_NAME, async ({ error }) => {
+      if (error) {
+        await persistMonitorError(error);
+        return BackgroundTask.BackgroundTaskResult.Failed;
+      }
+      try {
+        await sampleUsageNow();
+        return BackgroundTask.BackgroundTaskResult.Success;
+      } catch (caught) {
+        console.error("NetGuard background usage sample failed", caught);
+        await persistMonitorError(caught);
+        return BackgroundTask.BackgroundTaskResult.Failed;
+      }
+    });
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
-});
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+      }),
+    });
+  }).catch((error: unknown) => {
+    console.error("NetGuard native notification setup failed", error);
+  });
+}

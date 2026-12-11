@@ -12,9 +12,9 @@ import {
   parseDevices,
   type DeviceInfo,
 } from "./index";
-import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "./_components/design";
-import { normalizeDeviceNameKey, readDeviceNames } from "./_components/preferences";
-import { useAutoRefresh } from "./_components/useAutoRefresh";
+import { AppHeader, AppIcon, COLORS, ErrorCard, LoadingSkeleton } from "../src/components/design";
+import { normalizeDeviceNameKey, readDeviceNames } from "../src/components/preferences";
+import { useAutoRefresh } from "../src/components/useAutoRefresh";
 
 type ReportItem = {
   id: number;
