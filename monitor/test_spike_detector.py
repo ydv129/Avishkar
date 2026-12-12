@@ -542,7 +542,8 @@ class RuntimeWindowTests(unittest.TestCase):
             self.assertEqual(spike_detector._capture_iface, "wlan0")
 
         self.assertIn(("iw", "dev", "mon0", "del"), calls)
-        self.assertIn(("iw", "dev", "mon0", "set", "freq", "2427"), calls)
+        self.assertIn(("iw", "dev", "wlan0", "interface", "add", "mon0", "type", "monitor", "flags", "otherbss"), calls)
+        self.assertNotIn(("nmcli", "device", "disconnect", "wlan0"), calls)
         ensure_managed.assert_called_once()
 
 

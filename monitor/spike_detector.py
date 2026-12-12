@@ -256,17 +256,34 @@ def enter_monitor_mode() -> bool:
         if detected_connection:
             _remembered_connection = detected_connection
 
+        vif = _create_monitor_vif() if current_type == "managed" else None
+        if vif is not None:
+            _capture_iface = vif
+            print(
+                f"[monitor] monitor mode active on {_capture_iface} (concurrent with {WIFI_IFACE}) "
+                f"link={_link_type(_capture_iface)} freq_args={channel_args}",
+                flush=True,
+            )
+            return True
+
         _run("nmcli", "device", "set", WIFI_IFACE, "managed", "no")
         _disconnect_wifi()
         _run("ip", "link", "set", WIFI_IFACE, "down")
-
-        vif = _create_monitor_vif()
-        if vif is not None:
-            _capture_iface = vif
-            _run("ip", "link", "set", WIFI_IFACE, "up", check=False)
-        else:
-            _capture_iface = WIFI_IFACE
-            type_error: Exception | None = None
+        _capture_iface = WIFI_IFACE
+        type_error: Exception | None = None
+        if _wireless_type() != "monitor":
+            try:
+                _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                type_error = error
+        try:
+            _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss")
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass
+        _run("ip", "link", "set", WIFI_IFACE, "up")
+        if _wireless_type() != "monitor":
+            time.sleep(2)
+            _run("ip", "link", "set", WIFI_IFACE, "down")
             if _wireless_type() != "monitor":
                 try:
                     _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
@@ -277,23 +294,10 @@ def enter_monitor_mode() -> bool:
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 pass
             _run("ip", "link", "set", WIFI_IFACE, "up")
-            if _wireless_type() != "monitor":
-                time.sleep(2)
-                _run("ip", "link", "set", WIFI_IFACE, "down")
-                if _wireless_type() != "monitor":
-                    try:
-                        _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
-                    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                        type_error = error
-                try:
-                    _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss")
-                except (OSError, RuntimeError, subprocess.SubprocessError):
-                    pass
-                _run("ip", "link", "set", WIFI_IFACE, "up")
-            current_type = _wireless_type()
-            if current_type != "monitor":
-                detail = f": {type_error}" if type_error is not None else ""
-                raise RuntimeError(f"{WIFI_IFACE} remained {current_type} after one monitor-mode retry{detail}")
+        current_type = _wireless_type()
+        if current_type != "monitor":
+            detail = f": {type_error}" if type_error is not None else ""
+            raise RuntimeError(f"{WIFI_IFACE} remained {current_type} after one monitor-mode retry{detail}")
 
         if _link_type(_capture_iface) == "ether" and CON_MODE_PATH.is_file():
             _run("ip", "link", "set", _capture_iface, "down", check=False)
@@ -331,6 +335,11 @@ def leave_monitor_mode() -> None:
     _capture_iface = WIFI_IFACE
     try:
         _run("iw", "dev", MONITOR_IFACE, "del", check=False)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    try:
+        if _wireless_type(WIFI_IFACE) == "managed" and _detect_wifi_connection():
+            return
     except (OSError, RuntimeError, subprocess.SubprocessError):
         pass
     _ensure_managed_wifi()
@@ -602,11 +611,7 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                 print(f"[monitor] {_capture_iface} captured 0 packets in 15s; switching to {WIFI_IFACE}", flush=True)
                 _run("iw", "dev", MONITOR_IFACE, "del", check=False)
                 _capture_iface = WIFI_IFACE
-                _run("ip", "link", "set", WIFI_IFACE, "down", check=False)
-                _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor", check=False)
-                _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss", check=False)
                 _run("ip", "link", "set", WIFI_IFACE, "promisc", "on", check=False)
-                _run("ip", "link", "set", WIFI_IFACE, "up", check=False)
                 if callable(reload_ifaces):
                     reload_ifaces()
             if now - last_batch_at >= MONITOR_BATCH_WRITE_INTERVAL_S:
