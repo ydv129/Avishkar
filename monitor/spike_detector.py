@@ -207,6 +207,7 @@ def _create_monitor_vif() -> str | None:
         try:
             _run("iw", "dev", WIFI_IFACE, "interface", "add", MONITOR_IFACE, "type", "monitor", *flags)
             if _wireless_type(MONITOR_IFACE) == "monitor":
+                _run("ip", "link", "set", MONITOR_IFACE, "promisc", "on", check=False)
                 _run("ip", "link", "set", MONITOR_IFACE, "up")
                 return MONITOR_IFACE
         except (OSError, RuntimeError, subprocess.SubprocessError):
@@ -514,10 +515,15 @@ def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> b
 
 
 def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+    import scapy.all as scapy_all
     from scapy.all import Dot11, sniff
 
     if not enter_monitor_mode():
         return None
+    ifaces = getattr(getattr(scapy_all, "conf", None), "ifaces", None)
+    reload_ifaces = getattr(ifaces, "reload", None)
+    if callable(reload_ifaces):
+        reload_ifaces()
     state = CaptureState()
     started = time.monotonic()
     last_batch_at = started
