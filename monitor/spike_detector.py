@@ -184,6 +184,14 @@ def _link_type(iface: str) -> str:
     return "unknown"
 
 
+def _has_ipv4_address(iface: str) -> bool:
+    try:
+        result = _run("ip", "-4", "addr", "show", "dev", iface, check=False)
+        return result.returncode == 0 and bool(re.search(r"\binet\s+\d+\.\d+\.\d+\.\d+/", result.stdout))
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
 def _set_con_mode(mode: str) -> bool:
     try:
         if CON_MODE_PATH.is_file():
@@ -258,6 +266,7 @@ def enter_monitor_mode() -> bool:
 
         vif = _create_monitor_vif() if current_type == "managed" else None
         if vif is not None:
+            _run("iw", "dev", WIFI_IFACE, "set", "power_save", "off", check=False)
             _capture_iface = vif
             print(
                 f"[monitor] monitor mode active on {_capture_iface} (concurrent with {WIFI_IFACE}) "
@@ -338,7 +347,7 @@ def leave_monitor_mode() -> None:
     except (OSError, RuntimeError, subprocess.SubprocessError):
         pass
     try:
-        if _wireless_type(WIFI_IFACE) == "managed" and _detect_wifi_connection():
+        if _wireless_type(WIFI_IFACE) == "managed" and _has_ipv4_address(WIFI_IFACE):
             return
     except (OSError, RuntimeError, subprocess.SubprocessError):
         pass
@@ -773,11 +782,12 @@ def main() -> None:
             _clear_control_acknowledgement("START")
             _managed_window(MANAGED_WINDOW_S, flush_pending)
             continue
-        print(
-            f"[monitor] captured {len(payload['devices'])} MAC counters "
-            f"({payload['event_type']})",
-            flush=True,
-        )
+        if payload["devices"]:
+            print(
+                f"[monitor] captured {len(payload['devices'])} MAC counters "
+                f"({payload['event_type']})",
+                flush=True,
+            )
         managed_duration = (
             max(MANAGED_WINDOW_S, COOLDOWN_S)
             if payload["event_type"] == "spike_alert"
