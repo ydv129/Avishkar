@@ -263,6 +263,7 @@ def enter_monitor_mode() -> bool:
         vif = _create_monitor_vif()
         if vif is not None:
             _capture_iface = vif
+            _run("ip", "link", "set", WIFI_IFACE, "up", check=False)
         else:
             _capture_iface = WIFI_IFACE
             type_error: Exception | None = None
@@ -515,6 +516,7 @@ def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> b
 
 
 def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+    global _capture_iface
     import scapy.all as scapy_all
     from scapy.all import Dot11, sniff
 
@@ -592,6 +594,21 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                 event_type = "spike_alert"
                 break
             now = time.monotonic()
+            if (
+                _capture_iface != WIFI_IFACE
+                and raw_packets_seen == 0
+                and now - started >= 15.0
+            ):
+                print(f"[monitor] {_capture_iface} captured 0 packets in 15s; switching to {WIFI_IFACE}", flush=True)
+                _run("iw", "dev", MONITOR_IFACE, "del", check=False)
+                _capture_iface = WIFI_IFACE
+                _run("ip", "link", "set", WIFI_IFACE, "down", check=False)
+                _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor", check=False)
+                _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss", check=False)
+                _run("ip", "link", "set", WIFI_IFACE, "promisc", "on", check=False)
+                _run("ip", "link", "set", WIFI_IFACE, "up", check=False)
+                if callable(reload_ifaces):
+                    reload_ifaces()
             if now - last_batch_at >= MONITOR_BATCH_WRITE_INTERVAL_S:
                 batch = state.drain_report()
                 if batch is not None:
