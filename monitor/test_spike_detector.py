@@ -25,6 +25,7 @@ from spike_detector import (
     _scan_shared_devices,
     capture_window,
     enter_monitor_mode,
+    leave_monitor_mode,
 )
 
 
@@ -128,6 +129,38 @@ class CaptureStateTests(unittest.TestCase):
         self.assertEqual(report["devices"][0]["transmitted_bytes"], len(to_ds_frame))
         self.assertEqual(report["devices"][0]["received_bytes"], len(from_ds_frame))
         self.assertEqual(report["devices"][0]["bytes"], len(to_ds_frame) + len(from_ds_frame))
+
+    def test_record_packet_decodes_raw_8023_ethernet_frames(self) -> None:
+        class FakeRawPacket:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def haslayer(self, _layer: object) -> bool:
+                return False
+
+            def __bytes__(self) -> bytes:
+                return self._data
+
+            def __len__(self) -> int:
+                return len(self._data)
+
+        dot11_type = type("Dot11", (), {})
+        state = CaptureState()
+
+        # Exact observed broadcast IPv4 IGMP frame from Uno Q: dst=ff:ff:ff:ff:ff:ff, src=14:b5:cd:f2:0a:19
+        bcast_igmp = bytes.fromhex("ffffffffffff14b5cdf20a19080046c00028000040000102")
+        # Unicast IPv4 frame between client and gateway
+        unicast = bytes.fromhex("56bbb5358fba168252ff4c620800" + "aa" * 20)
+
+        self.assertFalse(_record_packet(FakeRawPacket(bcast_igmp), state, dot11_type))
+        self.assertFalse(_record_packet(FakeRawPacket(unicast), state, dot11_type))
+
+        report = state.report("routine_report")
+        by_mac = {entry["mac"]: entry for entry in report["devices"]}
+        self.assertNotIn("ff:ff:ff:ff:ff:ff", by_mac)
+        self.assertEqual(by_mac["14:b5:cd:f2:0a:19"]["transmitted_bytes"], len(bcast_igmp))
+        self.assertEqual(by_mac["16:82:52:ff:4c:62"]["transmitted_bytes"], len(unicast))
+        self.assertEqual(by_mac["56:bb:b5:35:8f:ba"]["received_bytes"], len(unicast))
 
 
 class ControlStatusTests(unittest.TestCase):
@@ -479,6 +512,38 @@ class RuntimeWindowTests(unittest.TestCase):
         self.assertEqual(_channel_width_args(ht40_minus_info, "2462"), ("2462", "HT40-"))
         self.assertEqual(_channel_width_args(ht20_info, "2412"), ("2412", "HT20"))
         self.assertEqual(_channel_width_args("type managed\n", "2412"), ("2412",))
+
+    def test_enter_monitor_mode_uses_virtual_mon0_when_supported(self) -> None:
+        calls: list[tuple[str, ...]] = []
+        mon0_created = {"value": False}
+
+        def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args == ("iw", "dev", "wlan0", "info"):
+                return subprocess.CompletedProcess(args, 0, "type managed\n", "")
+            if args == ("iw", "dev", "wlan0", "interface", "add", "mon0", "type", "monitor", "flags", "otherbss"):
+                mon0_created["value"] = True
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args == ("iw", "dev", "mon0", "info"):
+                return subprocess.CompletedProcess(args, 0, "type monitor\n" if mon0_created["value"] else "", "")
+            if args == ("ip", "link", "show", "mon0"):
+                return subprocess.CompletedProcess(args, 0, "link/ieee802.11\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with (
+            patch("spike_detector._connected_frequency", return_value="2427"),
+            patch("spike_detector._run", side_effect=run),
+            patch("spike_detector._ensure_managed_wifi") as ensure_managed,
+        ):
+            self.assertTrue(enter_monitor_mode())
+            import spike_detector
+            self.assertEqual(spike_detector._capture_iface, "mon0")
+            leave_monitor_mode()
+            self.assertEqual(spike_detector._capture_iface, "wlan0")
+
+        self.assertIn(("iw", "dev", "mon0", "del"), calls)
+        self.assertIn(("iw", "dev", "mon0", "set", "freq", "2427"), calls)
+        ensure_managed.assert_called_once()
 
 
 if __name__ == "__main__":

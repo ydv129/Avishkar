@@ -11,6 +11,7 @@ import uuid
 from collections import defaultdict, deque
 from dataclasses import asdict
 from http.client import HTTPException
+from pathlib import Path
 from typing import Any, Callable
 from urllib.error import URLError
 from urllib.parse import urlsplit
@@ -30,8 +31,11 @@ UPLOAD_CONTROL_START_S = 10
 WIFI_CONNECT_ATTEMPTS = 3
 WIFI_CONNECT_RETRY_DELAY_S = 5
 WIFI_IFACE = os.environ.get("WIFI_IFACE", "wlan0")
+MONITOR_IFACE = os.environ.get("MONITOR_IFACE", "mon0").strip() or "mon0"
+CON_MODE_PATH = Path("/sys/module/wlan/parameters/con_mode")
 WIFI_CONNECTION = os.environ.get("WIFI_CONNECTION", "").strip()
 _remembered_connection: str | None = None
+_capture_iface = WIFI_IFACE
 API_BASE_URL = (
     os.environ.get("EXPO_PUBLIC_API_BASE_URL")
     or os.environ.get("EXPO_PUBLIC_API_BASE")
@@ -160,12 +164,55 @@ def _connected_channel_args() -> tuple[str, ...]:
     return (frequency,)
 
 
-def _wireless_type() -> str:
-    result = _run("iw", "dev", WIFI_IFACE, "info")
+def _wireless_type(iface: str = WIFI_IFACE) -> str:
+    result = _run("iw", "dev", iface, "info")
     match = re.search(r"^\s*type\s+([a-z]+)\s*$", result.stdout, re.MULTILINE)
     if match is None:
-        raise RuntimeError(f"Unable to determine {WIFI_IFACE} wireless type")
+        raise RuntimeError(f"Unable to determine {iface} wireless type")
     return match.group(1).lower()
+
+
+def _link_type(iface: str) -> str:
+    try:
+        result = _run("ip", "link", "show", iface, check=False)
+        if result.returncode == 0:
+            match = re.search(r"\blink/([a-z0-9_.-]+)", result.stdout)
+            if match is not None:
+                return match.group(1).lower()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def _set_con_mode(mode: str) -> bool:
+    try:
+        if CON_MODE_PATH.is_file():
+            CON_MODE_PATH.write_text(f"{mode}\n", encoding="ascii")
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _create_monitor_vif() -> str | None:
+    if MONITOR_IFACE == WIFI_IFACE:
+        return None
+    _run("iw", "dev", MONITOR_IFACE, "del", check=False)
+    flag_variants: tuple[tuple[str, ...], ...] = (
+        ("flags", "otherbss"),
+        ("flags", "none"),
+        (),
+    )
+    for flags in flag_variants:
+        try:
+            _run("iw", "dev", WIFI_IFACE, "interface", "add", MONITOR_IFACE, "type", "monitor", *flags)
+            if _wireless_type(MONITOR_IFACE) == "monitor":
+                _run("ip", "link", "set", MONITOR_IFACE, "up")
+                return MONITOR_IFACE
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass
+        _run("iw", "dev", MONITOR_IFACE, "del", check=False)
+    return None
 
 
 def _detect_wifi_connection() -> str | None:
@@ -198,7 +245,7 @@ def _disconnect_wifi() -> None:
 
 
 def enter_monitor_mode() -> bool:
-    global _remembered_connection
+    global _remembered_connection, _capture_iface
     try:
         current_type = _wireless_type()
         if current_type not in ("managed", "monitor"):
@@ -211,42 +258,62 @@ def enter_monitor_mode() -> bool:
         _run("nmcli", "device", "set", WIFI_IFACE, "managed", "no")
         _disconnect_wifi()
         _run("ip", "link", "set", WIFI_IFACE, "down")
-        type_error: Exception | None = None
-        if _wireless_type() != "monitor":
-            try:
-                _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                type_error = error
-        _run("ip", "link", "set", WIFI_IFACE, "up")
-        if _wireless_type() != "monitor":
-            time.sleep(2)
-            _run("ip", "link", "set", WIFI_IFACE, "down")
+
+        vif = _create_monitor_vif()
+        if vif is not None:
+            _capture_iface = vif
+        else:
+            _capture_iface = WIFI_IFACE
+            type_error: Exception | None = None
             if _wireless_type() != "monitor":
                 try:
                     _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
                 except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     type_error = error
+            try:
+                _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss")
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                pass
             _run("ip", "link", "set", WIFI_IFACE, "up")
-        current_type = _wireless_type()
-        if current_type != "monitor":
-            detail = f": {type_error}" if type_error is not None else ""
-            raise RuntimeError(f"{WIFI_IFACE} remained {current_type} after one monitor-mode retry{detail}")
-        try:
-            _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss")
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            pass
+            if _wireless_type() != "monitor":
+                time.sleep(2)
+                _run("ip", "link", "set", WIFI_IFACE, "down")
+                if _wireless_type() != "monitor":
+                    try:
+                        _run("iw", "dev", WIFI_IFACE, "set", "type", "monitor")
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                        type_error = error
+                try:
+                    _run("iw", "dev", WIFI_IFACE, "set", "monitor", "otherbss")
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    pass
+                _run("ip", "link", "set", WIFI_IFACE, "up")
+            current_type = _wireless_type()
+            if current_type != "monitor":
+                detail = f": {type_error}" if type_error is not None else ""
+                raise RuntimeError(f"{WIFI_IFACE} remained {current_type} after one monitor-mode retry{detail}")
+
+        if _link_type(_capture_iface) == "ether" and CON_MODE_PATH.is_file():
+            _run("ip", "link", "set", _capture_iface, "down", check=False)
+            _set_con_mode("4")
+            _run("ip", "link", "set", _capture_iface, "up", check=False)
+
         if channel_args is not None:
             try:
-                _run("iw", "dev", WIFI_IFACE, "set", "freq", *channel_args)
+                _run("iw", "dev", _capture_iface, "set", "freq", *channel_args)
             except (OSError, RuntimeError, subprocess.SubprocessError) as freq_error:
                 if len(channel_args) > 1:
                     try:
-                        _run("iw", "dev", WIFI_IFACE, "set", "freq", channel_args[0])
+                        _run("iw", "dev", _capture_iface, "set", "freq", channel_args[0])
                     except (OSError, RuntimeError, subprocess.SubprocessError) as fallback_error:
                         print(f"[monitor] unable to set monitor freq {channel_args[0]}; continuing: {fallback_error}", flush=True)
                 else:
                     print(f"[monitor] unable to set monitor freq {channel_args[0]}; continuing: {freq_error}", flush=True)
-        print(f"[monitor] monitor mode active on {WIFI_IFACE} freq_args={channel_args}", flush=True)
+        print(
+            f"[monitor] monitor mode active on {_capture_iface} "
+            f"link={_link_type(_capture_iface)} freq_args={channel_args}",
+            flush=True,
+        )
         return True
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"[monitor] unable to enter monitor mode; skipping capture cycle: {error}", flush=True)
@@ -258,6 +325,12 @@ def enter_monitor_mode() -> bool:
 
 
 def leave_monitor_mode() -> None:
+    global _capture_iface
+    _capture_iface = WIFI_IFACE
+    try:
+        _run("iw", "dev", MONITOR_IFACE, "del", check=False)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
     _ensure_managed_wifi()
 
 
@@ -325,6 +398,7 @@ def _ensure_managed_wifi() -> None:
         if detected:
             _remembered_connection = detected
     _run("ip", "link", "set", WIFI_IFACE, "down")
+    _set_con_mode("0")
     if _wireless_type() != "managed":
         _run("iw", "dev", WIFI_IFACE, "set", "type", "managed")
     _run("ip", "link", "set", WIFI_IFACE, "up")
@@ -365,6 +439,17 @@ def _extract_radiotap_dot11(raw_bytes: bytes) -> tuple[int, str | None, str | No
         return frame_type, mac, "received_bytes"
     mac = ":".join(f"{octet:02x}" for octet in dot11[10:16])
     return frame_type, mac, "transmitted_bytes"
+
+
+def _extract_ethernet_frame(raw_bytes: bytes) -> tuple[str, str, int] | None:
+    if len(raw_bytes) < 14:
+        return None
+    dst = ":".join(f"{octet:02x}" for octet in raw_bytes[0:6])
+    src = ":".join(f"{octet:02x}" for octet in raw_bytes[6:12])
+    ethertype = int.from_bytes(raw_bytes[12:14], "big")
+    if ethertype > 1500 and ethertype < 0x0600:
+        return None
+    return src, dst, ethertype
 
 
 def _packet_bytes(packet: Any) -> bytes | None:
@@ -408,8 +493,23 @@ def _record_packet(packet: Any, state: CaptureState, dot11_type: type[Any]) -> b
     if ether_type is not None and packet.haslayer(ether_type):
         ether = packet.getlayer(ether_type)
         src = getattr(ether, "src", None)
+        dst = getattr(ether, "dst", None)
+        now = time.monotonic()
+        spiked = False
         if isinstance(src, str):
-            return state.add(src.lower(), len(packet), "transmitted_bytes", time.monotonic())
+            spiked = state.add(src.lower(), len(packet), "transmitted_bytes", now) or spiked
+        if isinstance(dst, str):
+            spiked = state.add(dst.lower(), len(packet), "received_bytes", now) or spiked
+        return spiked
+
+    if raw_bytes is not None:
+        ether_frame = _extract_ethernet_frame(raw_bytes)
+        if ether_frame is not None:
+            src, dst, _ = ether_frame
+            now = time.monotonic()
+            spiked = state.add(src, len(raw_bytes), "transmitted_bytes", now)
+            spiked = state.add(dst, len(raw_bytes), "received_bytes", now) or spiked
+            return spiked
     return False
 
 
@@ -462,7 +562,9 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                                 data_frames += 1
                         else:
                             ether_type = getattr(sys.modules.get("scapy.all"), "Ether", None)
-                            if ether_type is not None and haslayer(ether_type):
+                            if (ether_type is not None and haslayer(ether_type)) or (
+                                raw_bytes is not None and _extract_ethernet_frame(raw_bytes) is not None
+                            ):
                                 ether_frames += 1
                             elif unknown_logged < 5:
                                 unknown_logged += 1
@@ -474,7 +576,7 @@ def capture_window(save_payload: Callable[[dict[str, Any]], None]) -> dict[str, 
                 return packets_seen_spike
 
             sniff(
-                iface=WIFI_IFACE,
+                iface=_capture_iface,
                 timeout=timeout,
                 store=False,
                 promisc=True,
